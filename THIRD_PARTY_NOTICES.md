@@ -114,6 +114,43 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
 
+## Hearing's tables (`core/hearing/hearing.cpp`)
+
+The loudness model is MixDome's own code, written from the published papers (Moore, Glasberg and Baer 1997; Moore and others 2016; ANSI S3.4-2007). Some of its numbers, data and no code, were taken from two open implementations, and each table says where it came from.
+
+The threshold excitation and the tables of G, A and alpha of Moore and others (2016), from Malcolm Slaney's Python port of the Cambridge loudness model (github.com/MalcolmSlaney/LoudnessModel):
+
+```
+BSD 2-Clause License
+
+Copyright (c) 2024, Malcolm Slaney
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice, this
+   list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
+
+The outer and middle ear of ANSI S3.4-2007, and a fourth-order fit of the detection efficiency K below 1 kHz to Moore, Glasberg and Baer's (1997) figure, as Dominic Ward's loudness library gives them (github.com/deeuu/loudness, GPL-3.0). Only these numbers are used: the standard's measured values and five coefficients of a curve.
+
+The margin by which Hearing's "heard out" is set comes from the item bank of the musical scene analysis test (Hake and others, Behavior Research Methods 2023; github.com/rhake14/MSA, MIT) and its audio. Neither is in the plug-in or the repository; only the one number taken from them is.
+
 doctest (MIT, `external/doctest`) is used by the tests only and is not in the plug-in.
 
 ## Inno Setup 7 (the installer)

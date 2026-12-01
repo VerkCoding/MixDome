@@ -2,7 +2,7 @@
 // Copyright (C) 2026 VerkCoding
 //
 // analyzer_bench [parts = 64] [stereo parts = 15] [seconds of audio = 30] [response = normal: fast, normal or slow]
-//                [MB touched before each step = 0]
+//                [MB touched before each step = 0] [focus slot = none]
 //
 // The Stage's whole analysis (core/stage/analyzer: following the slots, the Own layer, the lag,
 // the estimate and its solves, the scene) at its cost, as a share of one core: Nodes and a Stage
@@ -15,6 +15,8 @@
 // does: its windows are what the Own and Estimated layers sum over. With MB touched, that much
 // memory is written over before each step, as a host's own work between two steps leaves the
 // caches holding nothing of the analysis's (in REAPER the slow response cost far more than here).
+// With a focus slot, that part is the one whose masking the analysis works out, as the Stage's
+// window sets it for the part the user points at or selects.
 
 #include "core/link/link.h"
 #include "core/link/os.h"
@@ -83,6 +85,8 @@ int main (int argc, char** argv)
         return 1;
     }
     link->headerMut ().response.store (response);
+    const int focus = argc > 6 ? std::atoi (argv[6]) : -1;
+    link->headerMut ().focus.store (focus >= 0 ? static_cast<uint32_t> (focus) + 1 : 0u);
     Analyzer analyzer (*link);
 
     Rng rng {0x9E3779B97F4A7C15ull};
@@ -180,5 +184,8 @@ int main (int argc, char** argv)
                  parts, stereo, audio, scene.response, steps, scene.parts, static_cast<unsigned long long> (scene.solves));
     std::printf ("  a step %.1f us on average, the longest %.2f ms: %.3f %% of one core\n", 1e6 * tStep / std::max (1, steps), 1e3 * worst,
                  100.0 * tStep / std::max (span, 1e-9));
+    if (focus >= 0)
+        std::printf ("  masking of slot %d: flags %u, heard out %.1f dB, first cover slot %d\n", focus, scene.masking.flags,
+                     static_cast<double> (scene.masking.heardOutDb), scene.masking.coverSlot[0] == kSceneNoSlot ? -1 : static_cast<int> (scene.masking.coverSlot[0]));
     return 0;
 }

@@ -8,6 +8,8 @@ if(NOT WIN32)
 endif()
 
 add_library(mixdome_core STATIC
+    hearing/hearing.h
+    hearing/hearing.cpp
     link/layout.h
     link/link.h
     link/link.cpp

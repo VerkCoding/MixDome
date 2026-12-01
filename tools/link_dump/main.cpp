@@ -3,7 +3,8 @@
 //
 // link_dump (--find <program.exe> | --pid <DAW's process ID> | --name <link name>)
 //           [--json] [--watch <seconds>] [--config <slot> <frame offset>] [--set <slot> <settings>]
-//           [--response fast|normal|slow] [--hold-settings <slot>] [--out <file>] [--scene] [--viewer]
+//           [--response fast|normal|slow] [--listening quiet|normal|loud] [--focus <slot>|none]
+//           [--hold-settings <slot>] [--out <file>] [--scene] [--viewer]
 //
 // Opens a DAW session's link from outside (it never makes one) and prints every slot in use:
 // whose it is, how many records it has written, its newest hop and frame. With --watch it
@@ -17,7 +18,10 @@
 // commas, the keys name, colour (RRGGBB), role (part, bus, return) and hidden (0 or 1), a value
 // "-" giving that one back to the host; the name percent-encoded (%XX, UTF-8 bytes). --response
 // writes the response setting into the header as the Stage's window does when the user picks one;
-// the scene says which one each step used. --hold-settings takes a slot's lock on what
+// the scene says which one each step used. --listening writes the listening level likewise (the
+// scene's Hearing values follow it within a quarter of a second). --focus writes the part whose
+// masking the scene carries, as the Stage's window does for the part the user points at or
+// selects (none: no part). --hold-settings takes a slot's lock on what
 // the user set and exits without giving it back, as a writer whose process ended halfway would:
 // the next writer gives up after a bounded wait, and the slot is cleared when claimed
 // again.
@@ -36,6 +40,7 @@
 #include <memory>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 using namespace MixDome;
@@ -212,7 +217,7 @@ int usage ()
 {
     std::fprintf (stderr, "usage: link_dump (--find <program.exe> | --pid <process ID> | --name <link name>) [--json] [--watch <seconds>] "
                           "[--config <slot> <frame offset>] [--set <slot> <settings>] [--response fast|normal|slow] "
-                          "[--hold-settings <slot>] [--out <file>] [--scene] [--viewer]\n");
+                          "[--listening quiet|normal|loud] [--focus <slot>|none] [--hold-settings <slot>] [--out <file>] [--scene] [--viewer]\n");
     return 1;
 }
 
@@ -226,7 +231,8 @@ int main (int argc, char** argv)
     int configSlot = -1, setSlot = -1, holdSlot = -1;
     int64_t configOffset = 0;
     std::string setSpec;
-    int response = -1;
+    int response = -1, listening = -1;
+    long long focus = -1; // the slot plus one, 0 for none
     for (int i = 1; i < argc; ++i)
     {
         const std::string a = argv[i];
@@ -280,6 +286,21 @@ int main (int argc, char** argv)
             response = r == "fast" ? static_cast<int> (kResponseFast) : r == "slow" ? static_cast<int> (kResponseSlow)
                      : r == "normal" ? static_cast<int> (kResponseNormal) : -2;
             if (response == -2)
+                return usage ();
+        }
+        else if (a == "--focus" && i + 1 < argc)
+        {
+            const std::string r = argv[++i];
+            focus = r == "none" ? 0 : std::atoll (r.c_str ()) + 1;
+            if (focus < 0 || focus > static_cast<long long> (kSlotCount))
+                return usage ();
+        }
+        else if (a == "--listening" && i + 1 < argc)
+        {
+            const std::string r = argv[++i];
+            listening = r == "quiet" ? static_cast<int> (kListeningQuiet) : r == "loud" ? static_cast<int> (kListeningLoud)
+                      : r == "normal" ? static_cast<int> (kListeningNormal) : -2;
+            if (listening == -2)
                 return usage ();
         }
         else
@@ -353,6 +374,10 @@ int main (int argc, char** argv)
 
     if (response >= 0)
         link->headerMut ().response.store (static_cast<uint32_t> (response)); // as the Stage's window does
+    if (listening >= 0)
+        link->headerMut ().listening.store (static_cast<uint32_t> (listening));
+    if (focus >= 0)
+        link->headerMut ().focus.store (static_cast<uint32_t> (focus));
 
     if (viewerWanted)
     {
@@ -396,9 +421,19 @@ int main (int argc, char** argv)
             return 1;
         }
         std::printf ("{\"number\": %" PRIu64 ", \"stepMicros\": %.1f, \"stepMicrosMean\": %.1f, \"solves\": %" PRIu64
-                     ", \"response\": %u, \"headerResponse\": %u, \"parts\": [",
+                     ", \"response\": %u, \"headerResponse\": %u, \"headerListening\": %u, \"headerFocus\": %u",
                      scene->number, scene->stepMicros, scene->stepMicrosMean, scene->solves, scene->response,
-                     link->header ().response.load ());
+                     link->header ().response.load (), link->header ().listening.load (), link->header ().focus.load ());
+        const SceneMasking& m = scene->masking;
+        std::printf (",\n \"masking\": {\"slot\": %d, \"flags\": %u, \"heardOutDb\": %.6g, \"marginDb\": [",
+                     m.slot == kSceneNoSlot ? -1 : static_cast<int> (m.slot), m.flags, static_cast<double> (m.heardOutDb));
+        for (int o = 0; o < kSceneOctaves; ++o)
+            std::printf ("%s%.6g", o ? ", " : "", static_cast<double> (m.marginDb[o]));
+        std::printf ("], \"covers\": [");
+        for (int c = 0, n = 0; c < kSceneCovers; ++c)
+            if (m.coverSlot[c] != kSceneNoSlot)
+                std::printf ("%s[%u, %.6g, %u]", n++ ? ", " : "", m.coverSlot[c], static_cast<double> (m.coverShare[c]), (m.coverWith >> c) & 1u);
+        std::printf ("]},\n \"parts\": [");
         for (uint32_t i = 0; i < scene->parts; ++i)
         {
             const ScenePart& p = scene->part[i];
@@ -406,12 +441,18 @@ int main (int argc, char** argv)
                          ", \"sumLL\": %.17g, \"sumRR\": %.17g, \"sumLR\": %.17g, \"pL\": %.17g, \"pR\": %.17g, \"mL\": %.17g, \"mR\": %.17g, "
                          "\"kL\": %.17g, \"kR\": %.17g, \"hops\": %u, \"frames\": %u, \"x\": %.9g, \"y\": %.9g, \"z\": %.9g, \"width\": %.9g, "
                          "\"lag\": %.9g, \"lagPeak\": %.9g, \"ex\": %.9g, \"ey\": %.9g, \"ez\": %.9g, \"ew\": %.9g, \"fit\": %.9g, "
-                         "\"hpL\": %.17g, \"hpR\": %.17g, \"hpC\": %.17g, \"hkL\": %.17g, \"hkR\": %.17g}",
+                         "\"hpL\": %.17g, \"hpR\": %.17g, \"hpC\": %.17g, \"hkL\": %.17g, \"hkR\": %.17g, "
+                         "\"hy\": %.9g, \"hyLow\": %.9g, \"hyHigh\": %.9g, \"sone\": %.9g",
                          i ? "," : "", p.slot, p.flags, p.hopEnd, p.frameEnd, p.offset, p.sumLL, p.sumRR, p.sumLR, p.pL, p.pR, p.mL, p.mR, p.kL, p.kR,
                          p.hops, p.frames, static_cast<double> (p.x), static_cast<double> (p.y), static_cast<double> (p.z),
                          static_cast<double> (p.width), static_cast<double> (p.lag), static_cast<double> (p.lagPeak), static_cast<double> (p.ex),
                          static_cast<double> (p.ey), static_cast<double> (p.ez), static_cast<double> (p.ew), static_cast<double> (p.fit), p.hpL, p.hpR,
-                         p.hpC, p.hkL, p.hkR);
+                         p.hpC, p.hkL, p.hkR, static_cast<double> (p.hy), static_cast<double> (p.hyLow), static_cast<double> (p.hyHigh),
+                         static_cast<double> (p.sone));
+            std::printf (", \"octave\": [");
+            for (int o = 0; o < kSceneOctaves; ++o)
+                std::printf ("%s%.9g", o ? ", " : "", static_cast<double> (p.octave[o]));
+            std::printf ("]}");
         }
         std::printf ("\n]}\n");
         return 0;

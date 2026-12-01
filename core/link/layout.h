@@ -27,8 +27,10 @@ inline constexpr uint64_t kLinkBeingMade = 1;
 // 2: the scene block; 3: the viewer block; 4: the scene's time of writing and
 // the window's time from it to the drawing; 5: what the host says of a part's
 // track and what the user set for it, and the header's labels counter; 6: the
-// Estimated layer in the scene, and the response setting in the header and the scene
-inline constexpr uint32_t kLinkLayout = 6;
+// Estimated layer in the scene, and the response setting in the header and the scene; 7: what the
+// ear hears of each part in the scene (Hearing) and how the rest of the mix covers the part the
+// window points at, and the listening level and that part in the header
+inline constexpr uint32_t kLinkLayout = 7;
 
 inline constexpr uint32_t kNodeSlots = 512;
 inline constexpr uint32_t kSlotCount = kNodeSlots + 1; // slot 0 is the Stage's
@@ -57,6 +59,20 @@ enum Response : uint32_t
     kResponseSlow = 2,   // 1 s and 2 s
 };
 
+// The listening level for Hearing (core/hearing): pink noise at -20 dBFS RMS in one channel heard
+// at this level from its speaker. The user's, kept by the page per user; the Stage's window writes
+// it into the header as it does the response. Any other value is taken as normal.
+enum Listening : uint32_t
+{
+    kListeningNormal = 0, // 83 dB SPL (the K-20 calibration)
+    kListeningQuiet = 1,  // 73 dB SPL
+    kListeningLoud = 2,   // 93 dB SPL
+};
+inline constexpr double listeningDb (uint32_t listening) noexcept
+{
+    return listening == kListeningQuiet ? 73.0 : listening == kListeningLoud ? 93.0 : 83.0;
+}
+
 struct LinkHeader
 {
     std::atomic<uint64_t> magic; // 0 fresh, kLinkBeingMade, then kLinkMagic
@@ -72,7 +88,8 @@ struct LinkHeader
     uint32_t reserved;
     std::atomic<uint64_t> labelsSeq; // goes up with every write of any slot's host labels or settings
     std::atomic<uint32_t> response;  // Response: the user's, from the Stage's window
-    uint32_t reserved2;
+    std::atomic<uint32_t> listening; // Listening: the user's, from the Stage's window
+    std::atomic<uint32_t> focus;     // the slot whose masking the Stage's window shows, plus one (0: none)
 };
 
 // A part's name: UTF-8, ended by a zero byte, cut at a character's edge (labels.h).
@@ -195,6 +212,11 @@ enum SceneFlags : uint32_t
                               // passes them over, and the part is silent until it plays again
 };
 
+inline constexpr int kSceneOctaves = 10; // the Hearing strip's octave bands, 31.5 Hz to 16 kHz (core/hearing)
+inline constexpr int kSceneCovers = 3;   // the parts named as covering the focus most
+inline constexpr uint32_t kSceneNoSlot = 0xFFFFFFFFu;
+inline constexpr float kSceneNoMargin = -1000.0f; // an octave band where the part has nothing to be heard
+
 struct ScenePart
 {
     uint32_t slot;
@@ -220,6 +242,33 @@ struct ScenePart
     uint32_t reserved;
     double hpL, hpR, hpC;   // its heard plain powers over the long window, per side, and their cross
     double hkL, hkR;        // and K-weighted, per side
+    // Hearing (core/hearing): the part on its own at its level in the mix (as the mix has it where
+    // it is Estimated, else as sent), nothing masking it, over the long window, worked out four times a second
+    float hy;               // where its loudness is centred on the ERB-number scale, Hz (0: none heard)
+    float hyLow, hyHigh;    // where a quarter, and three quarters, of its loudness lie below, Hz
+    float sone;             // its loudness, sones
+    float octave[kSceneOctaves]; // its loudness per octave band, sones
+    uint32_t reserved2;
+};
+
+// How the rest of the mix covers the part the window points at (the header's focus), worked out
+// four times a second: the part as the mix has it, with what goes with it, against the rest
+// (core/stage/analyzer.h).
+enum SceneMaskingFlags : uint32_t
+{
+    kMaskingReady = 1u << 0,   // the values below are this part's
+    kMaskingNoPlace = 1u << 1, // none can be worked out: the mix itself, or a part whose frames are not of the mix's shape
+};
+
+struct SceneMasking
+{
+    uint32_t slot;           // the part: the focus (kSceneNoSlot: none)
+    uint32_t flags;          // SceneMaskingFlags
+    float marginDb[kSceneOctaves]; // per octave band, how far it stands above (+) or under (-) the threshold the rest sets, dB (kSceneNoMargin: nothing of it)
+    float heardOutDb;        // how far its level stands above (+) or under (-) where the average listener picks it out, dB (kSceneNoMargin: never)
+    uint32_t coverWith;      // bit i: cover i has much of its sound in common with the part (another microphone of it, or its bleed)
+    uint32_t coverSlot[kSceneCovers]; // the parts that cover it most where the rest takes most of its loudness (kSceneNoSlot: none)
+    float coverShare[kSceneCovers];   // their shares of that cover, 0 to 1
 };
 
 struct Scene
@@ -233,6 +282,7 @@ struct Scene
     uint64_t solves;             // the estimate's solves so far
     uint32_t response;           // the Response its windows were taken with
     uint32_t reserved;
+    SceneMasking masking;        // the focus's
     ScenePart part[kSlotCount];
 };
 

@@ -9,17 +9,29 @@ import * as M from "../ui/web/stage_map.js";
 
 const near = (a, b, eps = 1e-9) => assert.ok(Math.abs(a - b) <= eps, `${a} != ${b}`);
 
-// Y: 40 Hz at the floor, 12 kHz at the top, log in between, clamped outside
-near(M.yOf(40), M.BASE);
-near(M.yOf(12000), M.BASE + M.HEIGHT);
-near(M.yOf(Math.sqrt(40 * 12000)), M.BASE + M.HEIGHT / 2);
+// Y: 20 Hz at the floor, 20 kHz at the top (the range of hearing), log in between, clamped outside
+near(M.yOf(20), M.BASE);
+near(M.yOf(20000), M.BASE + M.HEIGHT);
+near(M.yOf(Math.sqrt(20 * 20000)), M.BASE + M.HEIGHT / 2);
 near(M.yOf(10), M.BASE);
 near(M.yOf(50000), M.BASE + M.HEIGHT);
+// the wall's scale: the 1, 2, 5 series from the floor to the top, rising
+assert.deepEqual(M.SCALE_HZ, [20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000]);
+for (let i = 1; i < M.SCALE_HZ.length; i++) assert.ok(M.yOf(M.SCALE_HZ[i]) > M.yOf(M.SCALE_HZ[i - 1]));
 
-// ear level: 3 kHz, three quarters of the way up the scale
+// ear level: 3 kHz, nearly three quarters of the way up the scale
 near(M.EAR_Y, M.yOf(3000));
-near(M.EAR_Y, M.BASE + M.HEIGHT * Math.log2(3000 / 40) / Math.log2(12000 / 40));
+near(M.EAR_Y, M.BASE + M.HEIGHT * Math.log2(3000 / 20) / Math.log2(20000 / 20));
 assert.ok(M.EAR_Y > M.yOf(2000) && M.EAR_Y < M.yOf(4000));
+
+// an octave band against what the rest of the mix covers: over, at the edge, under
+assert.equal(M.coverState(14), "over");
+assert.equal(M.coverState(3), "over");
+assert.equal(M.coverState(2.9), "edge");
+assert.equal(M.coverState(0), "edge");
+assert.equal(M.coverState(-2.9), "edge");
+assert.equal(M.coverState(-3), "under");
+assert.equal(M.coverState(-22), "under");
 
 // how strongly a part is drawn: full for the loudest, 0.3 from 21 dB under it
 near(M.weightOf(-6, -6), 1);

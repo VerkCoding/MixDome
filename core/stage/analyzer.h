@@ -7,12 +7,15 @@
 // sent, sets a Node's frame offset through the config channel when the lag is a whole sample
 // or more, feeds every frame of the mix with the Nodes' frames of the same moment into the
 // estimate (core/stage/estimator) and spreads its solves over the steps, works out the
-// Estimated layer from the gains found, and writes the scene into the link.
+// Estimated layer from the gains found, works out how loud each part is to the ear and where
+// (Hearing, core/hearing) four times a second, and how the rest of the mix covers the part the
+// Stage's window points at (masking), and writes the scene into the link.
 //
 // step() is for an ordinary thread, never an audio thread: it allocates when a part appears.
 
 #pragma once
 
+#include "core/hearing/hearing.h"
 #include "core/link/link.h"
 #include "core/measure/fft.h"
 #include "core/stage/estimator.h"
@@ -67,6 +70,38 @@ inline constexpr int kSolveShareParts = 64;
 inline constexpr double kSolveMicrosMostPerStep = 2000.0;
 double solveShareMicros (int parts) noexcept;
 
+// Hearing: each part's spectrum over the long window as components, single bins below 500 Hz and
+// bins grouped by half a Cam above (against every bin a component: loudness within 0.4 %, the
+// centre within 0.02 Cam on the test project's stems), worked out for a fifth of the parts at each
+// step, so each four times a second; past 64 parts for 13 of them a step (the share of 64), so
+// each twice a second at 128 parts and once at 256, as the solves spread (above).
+inline constexpr double kHearingSingleBelowHz = 500.0;
+inline constexpr double kHearingGroupCams = 0.5;
+inline constexpr int kHearingTurns = 5;
+inline constexpr int kHearingPerStep = 13;
+int hearingTurns (int parts) noexcept;
+
+// Masking, for the part the Stage's window points at (the header's focus), four times a second.
+// The mix is split, per bin over the part's frames, into what is coherent with the part (each side's
+// least-squares fit on the part's two channels: the part as the mix has it, with its own other
+// microphones, its doubles and the buses it goes through) and the rest, which covers it (forgotten
+// over the long window, and set right for the fit's degrees of freedom). Each frame weighs as much
+// as the part's own power in it, the part and the rest alike: it is masked at the moments it sounds.
+// Heard out: the level at which the part's partial loudness within that rest reaches the
+// threshold of Moore, Glasberg and Baer (1997), 0.003 sone, and the margin the average listener of
+// the musical scene analysis test (Hake and others 2023, 656 listeners) needed beyond it to pick an
+// instrument out of a mixture: on that test's excerpts, weighed the same way, the model reaches its
+// threshold a median 9.7 dB under the level where its listeners do (interquartile 5.9 to 12.5,
+// over the 35 series of excerpts whose listeners cross it; the excerpts' order by it against
+// theirs: rank correlation 0.51, against 0.48 for plain means).
+inline constexpr double kHeardOutCriterionSone = 0.003;
+inline constexpr double kHeardOutListenerDb = 9.7;
+inline constexpr double kHeardOutRangeDb = 60.0;   // looked for within this of the part's level
+inline constexpr int kHeardOutSteps = 16;          // false-position steps at most
+inline constexpr int kMaskingReadyFrames = 8;      // each half's frames of the part before its values are given
+inline constexpr double kMaskingCoverShown = 0.02; // a part covering less than this share is not named
+inline constexpr double kMaskingGoesWith = 0.3;    // one with this share of its sound or more coherent with the part is said to go with it
+
 // Tangent law on RMS amplitudes, speakers at +-30 degrees, + to the right; from the two powers.
 double azimuthDegrees (double powerL, double powerR) noexcept;
 
@@ -90,6 +125,22 @@ private:
     void fill (ScenePart& out, uint32_t index, Part& part, const ScenePart* mix);
     void estimate ();
     void fillEstimated (ScenePart& out, uint32_t index, Part& part, const ScenePart* mix);
+    // Hearing: the components of a sample rate's frames; a frame's bins into them; a part's
+    // Hearing values worked out (on its turn) and written into its scene entry
+    void hearingLayout (double sampleRate, uint32_t size, uint32_t first, uint32_t bins);
+    void hearFrame (uint32_t index, Part& part, const FrameRecord& f, uint32_t first);
+    void hear (uint32_t index, Part& part, const ScenePart& out);
+    bool hearingPowers (const Part& part, int e, std::vector<double>& power);
+    void putHearing (ScenePart& out, const Part& part) const noexcept;
+    // Masking: the focus from the header (a new one starts afresh); a frame of the mix with the
+    // Nodes' frames into the focus's sums (estimate e of each, feed as the estimate had it); its
+    // values worked out
+    void maskingFocus ();
+    void maskingStart ();
+    void maskFrame (const float* const* feed, const float* mix, int half);
+    void coverRunsMake ();
+    void maskingWork ();
+    double heardAt (double db);
 
     Link& link_;
     std::vector<std::unique_ptr<Part>> parts_;
@@ -117,6 +168,61 @@ private:
     bool solveWanted_ = false;
     uint64_t rolesSeen_ = ~uint64_t (0); // the header's labelsSeq when the roles were last read
     std::vector<const float*> feed_;
+
+    // Hearing
+    struct HearingLayout
+    {
+        double sampleRate = 0.0;
+        uint32_t size = 0, first = 0, bins = 0; // the frames' size, the first bin of the even half, bins per half
+        uint32_t serial = 0;                    // goes up with every new layout
+        std::vector<int> compOf;                // per bin from `first` (both halves): its component
+        std::vector<int> sentFrom[2];           // per half and component: its first sent bin
+        std::vector<int> sentTo[2];             // and one past its last
+        std::vector<double> hz;                 // per component: its frequency
+        std::vector<int> band;                  // and its band (records.h), for the Estimated layer's gains
+        Hearing::Ear ear;
+    } hearing_;
+    double listeningDb_ = 83.0;
+    std::vector<float> hearSums_;
+    std::vector<double> hearPower_;
+    std::vector<float> hearScratch_;
+    std::array<double, Hearing::kGrid> hearE_ {}, hearN_ {};
+
+    // Masking
+    uint32_t focus_ = kSceneNoSlot;    // the slot
+    uint64_t focusGeneration_ = 0;     // its instance
+    uint32_t maskSerial_ = 0;          // the Hearing layout its sums are in (0: none)
+    int focusE_ = -1;                  // its estimate index, this step
+    // per bin, the even half's then the other's (bins each): kMaskValues sums with forgetting
+    // (core/stage/analyzer.cpp); and per half the weights' sum, of their squares, and frames
+    std::vector<double> maskSums_;
+    double maskW_[2] = {0.0, 0.0}, maskW2_[2] = {0.0, 0.0};
+    uint32_t maskFrames_[2] = {0, 0};
+    double maskForget_ = 0.0;          // per frame of a half
+    // per slot of a part that may cover the focus: per bin, its cross with the focus, its power
+    // (both mono) and its power in the mix, with the same forgetting; its gains as of this step
+    std::vector<std::vector<float>> coverSums_;
+    std::vector<std::array<float, kBands * 4>> coverGains_;
+    std::vector<uint64_t> coverGeneration_; // per slot: the instance its sums are of
+    std::vector<int> coverE_;          // per slot: its estimate index this step, or -1
+    std::vector<int> binBand_;         // per bin as maskSums_: its band, or -1 for none heard
+    std::vector<uint8_t> estimatedNow_; // per slot: Estimated in this step's scene
+    std::vector<int> compOctave_;      // per Hearing component: its octave band
+    // the octave bands where the focus has something to hear (all until its first values), and per
+    // half the bins in them that the covers' sums are kept for, as runs in one band each; the
+    // covers' arrays are coverStride_ long (the bins rounded up to four)
+    struct CoverRun
+    {
+        uint32_t from, to;
+        int band;
+    };
+    std::array<uint8_t, kSceneOctaves> coverOn_ {};
+    std::vector<CoverRun> coverRuns_[2];
+    uint32_t coverStride_ = 0;
+    std::vector<float> maskMono_;      // the focus's mono spectrum of the frame in hand: re, then im, per bin of its half
+    std::vector<double> maskT_, maskR_, maskSig_, maskTot_;
+    std::array<double, Hearing::kGrid> maskES_ {}, maskETot_ {}, maskN_ {};
+    SceneMasking masking_ {};
 };
 
 } // namespace MixDome

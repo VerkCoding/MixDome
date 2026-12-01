@@ -141,7 +141,7 @@ bool webView2Runtime ()
 struct Sent
 {
     uint64_t number = 0;
-    std::vector<std::array<double, 5>> parts; // slot, x, y, z, width
+    std::vector<std::array<double, 6>> parts; // slot, x, y, z, width (the layer drawn), heard centre
 };
 
 } // namespace
@@ -305,6 +305,8 @@ struct StageWindow::Impl
     {
         if (host)
             KillTimer (host, kTimerId);
+        if (link && host)
+            link->headerMut ().focus.store (0, std::memory_order_relaxed); // no window, no masking to work out
         view.reset (); // choc's own guard covers a WebView2 still starting (its issue #71)
         if (host)
         {
@@ -348,6 +350,12 @@ struct StageWindow::Impl
         });
         wv.bind ("mixdomeResponse", [this] (const choc::value::ValueView& args) -> choc::value::Value {
             return choc::value::createBool (args.size () > 0 && setResponse (args[0]));
+        });
+        wv.bind ("mixdomeListening", [this] (const choc::value::ValueView& args) -> choc::value::Value {
+            return choc::value::createBool (args.size () > 0 && setListening (args[0]));
+        });
+        wv.bind ("mixdomeFocus", [this] (const choc::value::ValueView& args) -> choc::value::Value {
+            return choc::value::createBool (args.size () > 0 && setFocus (args[0]));
         });
         wv.bind ("mixdomeTheme", [this] (const choc::value::ValueView& args) -> choc::value::Value {
             if (setLightTheme (args.size () > 0 && args[0].getWithDefault<bool> (false)) && host)
@@ -499,6 +507,31 @@ struct StageWindow::Impl
         return true;
     }
 
+    // The listening level from the page: "quiet", "normal" or "loud", likewise (Hearing's levels).
+    bool setListening (const choc::value::ValueView& what)
+    {
+        if (!link || !what.isString ())
+            return false;
+        const std::string_view r = what.getString ();
+        const uint32_t value = r == "quiet" ? kListeningQuiet : r == "loud" ? kListeningLoud : r == "normal" ? kListeningNormal : ~0u;
+        if (value == ~0u)
+            return false;
+        link->headerMut ().listening.store (value, std::memory_order_relaxed);
+        return true;
+    }
+
+    // The part the user points at or has selected, from the page: its slot, or -1 for none, into
+    // the header, where the analysis takes it as the part whose masking it works out.
+    bool setFocus (const choc::value::ValueView& what)
+    {
+        if (!link || !(what.isInt () || what.isFloat ()))
+            return false;
+        const double slot = what.getWithDefault<double> (-1.0);
+        const uint32_t value = slot >= 0.0 && slot < static_cast<double> (kSlotCount) ? static_cast<uint32_t> (slot) + 1 : 0u;
+        link->headerMut ().focus.store (value, std::memory_order_relaxed);
+        return true;
+    }
+
     // The newest scene to the page, if it is free to take one.
     void push ()
     {
@@ -514,25 +547,51 @@ struct StageWindow::Impl
         keep.number = s.number;
         keep.parts.clear ();
         script.clear ();
-        char buf[384];
+        char buf[1024];
         std::snprintf (buf, sizeof (buf), "mixdome.scene({\"n\":%llu,\"us\":%.1f,\"r\":%u,\"p\":[", static_cast<unsigned long long> (s.number),
                        finite (s.stepMicros), s.response);
         script += buf;
         for (uint32_t i = 0; i < s.parts; ++i)
         {
             const ScenePart& p = s.part[i];
-            // slot, flags, Own x y z width, lag, its peak, offset, Estimated x y z width, fit
-            std::snprintf (buf, sizeof (buf), "%s[%u,%u,%.7g,%.7g,%.7g,%.7g,%.5g,%.4g,%lld,%.7g,%.7g,%.7g,%.7g,%.4g]", i ? "," : "", p.slot, p.flags,
-                           finite (p.x), finite (p.y), finite (p.z), finite (p.width), finite (p.lag), finite (p.lagPeak),
-                           static_cast<long long> (p.offset), finite (p.ex), finite (p.ey), finite (p.ez), finite (p.ew), finite (p.fit));
+            // slot, flags, Own x y z width, lag, its peak, offset, Estimated x y z width, fit; Hearing's
+            // centre, its quarter points, its loudness (sones) and its octave bands
+            std::snprintf (buf, sizeof (buf), "%s[%u,%u,%.7g,%.7g,%.7g,%.7g,%.5g,%.4g,%lld,%.7g,%.7g,%.7g,%.7g,%.4g,%.7g,%.6g,%.6g,%.5g,[", i ? "," : "",
+                           p.slot, p.flags, finite (p.x), finite (p.y), finite (p.z), finite (p.width), finite (p.lag), finite (p.lagPeak),
+                           static_cast<long long> (p.offset), finite (p.ex), finite (p.ey), finite (p.ez), finite (p.ew), finite (p.fit), finite (p.hy),
+                           finite (p.hyLow), finite (p.hyHigh), finite (p.sone));
             script += buf;
+            for (int o = 0; o < kSceneOctaves; ++o)
+            {
+                std::snprintf (buf, sizeof (buf), "%s%.4g", o ? "," : "", finite (p.octave[o]));
+                script += buf;
+            }
+            script += "]]";
             // what the page is to draw: the Estimated layer where the part has it
             if (p.flags & kSceneEstimated)
-                keep.parts.push_back ({static_cast<double> (p.slot), finite (p.ex), finite (p.ey), finite (p.ez), finite (p.ew)});
+                keep.parts.push_back ({static_cast<double> (p.slot), finite (p.ex), finite (p.ey), finite (p.ez), finite (p.ew), finite (p.hy)});
             else
-                keep.parts.push_back ({static_cast<double> (p.slot), finite (p.x), finite (p.y), finite (p.z), finite (p.width)});
+                keep.parts.push_back ({static_cast<double> (p.slot), finite (p.x), finite (p.y), finite (p.z), finite (p.width), finite (p.hy)});
         }
-        script += "]})";
+        // the focus's masking: slot (-1 none), flags, heard out (dB), the octave bands' margins
+        // (dB), the parts covering it most with their shares and whether much of each goes with it;
+        // -1000 where there is no value
+        const SceneMasking& m = s.masking;
+        std::snprintf (buf, sizeof (buf), "],\"m\":[%d,%u,%.4g,[", m.slot == kSceneNoSlot ? -1 : static_cast<int> (m.slot), m.flags, finite (m.heardOutDb));
+        script += buf;
+        for (int o = 0; o < kSceneOctaves; ++o)
+        {
+            std::snprintf (buf, sizeof (buf), "%s%.4g", o ? "," : "", finite (m.marginDb[o]));
+            script += buf;
+        }
+        script += "],[";
+        for (int c = 0, n = 0; c < kSceneCovers; ++c)
+            if (m.coverSlot[c] != kSceneNoSlot)
+            {
+                std::snprintf (buf, sizeof (buf), "%s[%u,%.4g,%u]", n++ ? "," : "", m.coverSlot[c], finite (m.coverShare[c]), (m.coverWith >> c) & 1u);
+                script += buf;
+            }
+        script += "]]})";
         if (view->evaluateJavascript (script))
         {
             inFlight = s.number;
@@ -588,6 +647,8 @@ struct StageWindow::Impl
                     match = &x;
             if (!match)
                 return;
+            // the height the page drew by: Signal's centre, or Hearing's
+            const bool hearing = r.hasObjectMember ("height") && r["height"].getWithDefault<std::string> ({}) == "hearing";
             const auto ps = r["parts"];
             for (uint32_t i = 0; i < ps.size (); ++i)
             {
@@ -596,13 +657,14 @@ struct StageWindow::Impl
                     continue; // nothing drawn, or the last heard values on purpose
                 const double slot = p["s"].getWithDefault<double> (-1.0);
                 for (const auto& q : match->parts)
-                    if (q[0] == slot)
+                    if (q[0] == slot && !(hearing && !(q[5] > 0.0))) // with no heard centre yet the page keeps another height on purpose
                     {
                         const double got[4] = {p["x"].getWithDefault<double> (1e30), p["hz"].getWithDefault<double> (1e30),
                                                p["z"].getWithDefault<double> (1e30), p["w"].getWithDefault<double> (1e30)};
+                        const double want[4] = {q[1], hearing ? q[5] : q[2], q[3], q[4]};
                         bool same = true;
                         for (int k = 0; k < 4; ++k)
-                            same = same && std::fabs (got[k] - q[static_cast<size_t> (k) + 1]) <= 1e-5 * (1.0 + std::fabs (q[static_cast<size_t> (k) + 1]));
+                            same = same && std::fabs (got[k] - want[k]) <= 1e-5 * (1.0 + std::fabs (want[k]));
                         v->partsChecked.fetch_add (1, std::memory_order_relaxed);
                         if (!same)
                             v->partsMismatched.fetch_add (1, std::memory_order_relaxed);

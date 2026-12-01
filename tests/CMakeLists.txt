@@ -12,6 +12,7 @@ add_executable(mixdome_tests
     test_measurer.cpp
     test_stage.cpp
     test_estimator.cpp
+    test_hearing.cpp
 )
 target_include_directories(mixdome_tests PRIVATE "${PROJECT_SOURCE_DIR}/external/doctest")
 target_link_libraries(mixdome_tests PRIVATE mixdome_core)

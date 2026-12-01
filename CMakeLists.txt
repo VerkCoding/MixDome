@@ -33,7 +33,7 @@ endif()
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")           # the same for MixDome's own code
 
 project(MixDome
-    VERSION 0.0.1.0
+    VERSION 0.0.2.0
     DESCRIPTION "MixDome: the stage of a mix, read and drawn in 3D"
 )
 
@@ -57,6 +57,7 @@ if(MIXDOME_BUILD_TESTS)
     add_subdirectory(tests)
     add_subdirectory(bench)
     add_subdirectory(tools/measure_dump)
+    add_subdirectory(tools/hearing_dump)
     add_subdirectory(tools/est_replay)
     add_subdirectory(tools/link_dump)
     add_subdirectory(tools/link_record)

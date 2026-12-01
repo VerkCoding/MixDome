@@ -39,6 +39,40 @@ constexpr double kGoneLookSeconds = 2.0;
 // side: not the response setting's)
 constexpr double kFeedQuietSeconds = 0.5;
 
+static_assert (Hearing::kOctaves == kSceneOctaves, "the scene carries Hearing's octave bands");
+static_assert (Hearing::kNoMargin == kSceneNoMargin, "the scene carries Hearing's margins");
+
+// The masking's sums per bin (maskSums_): the focus's |L|^2, |R|^2, conj(L) R (re, im); per side of
+// the mix, conj(L) m and conj(R) m (re, im each); |m|^2 per side; the focus's mono power |L + R|^2
+constexpr int kMaskValues = 15;
+// and of each part that may cover it (coverSums_), per half an array of each over the bins:
+// conj(focus mono) times its mono (re, im), its mono power, its power in the mix
+constexpr int kCoverValues = 4;
+// how far the heard-out search first looks on each side of the level its largest margin points to
+constexpr double kHeardOutFirstDb = 12.0;
+constexpr double kHeardOutCloseDb = 0.05; // and how close it ends
+// the hold on the focus's fit, against its mean power over the bins (-20 dB): its fit in a bin where
+// it is that far under its mean is halved
+constexpr double kMaskHold = 1e-2;
+
+SceneMasking emptyMasking (uint32_t slot) noexcept
+{
+    SceneMasking m {};
+    m.slot = slot;
+    for (float& d : m.marginDb)
+        d = kSceneNoMargin;
+    m.heardOutDb = kSceneNoMargin;
+    for (int i = 0; i < kSceneCovers; ++i)
+        m.coverSlot[i] = kSceneNoSlot;
+    return m;
+}
+
+// the octave band (core/hearing) whose half-octave edges hold a frequency
+int octaveOf (double hz) noexcept
+{
+    return std::clamp (static_cast<int> (std::floor (std::log2 (hz / Hearing::kOctaveHz[0]) + 0.5)), 0, Hearing::kOctaves - 1);
+}
+
 struct HopLite
 {
     int64_t position, running;
@@ -107,6 +141,11 @@ double solveShareMicros (int parts) noexcept
     return std::min (kSolveMicrosMostPerStep, kSolveMicrosPerStep * std::max (1.0, r * r));
 }
 
+int hearingTurns (int parts) noexcept
+{
+    return std::max (kHearingTurns, (parts + kHearingPerStep - 1) / kHearingPerStep);
+}
+
 double azimuthDegrees (double powerL, double powerR) noexcept
 {
     const double l = std::sqrt (std::max (powerL, 0.0)), r = std::sqrt (std::max (powerR, 0.0));
@@ -165,6 +204,13 @@ struct Analyzer::Part
     bool inEstimate = false;
     int64_t soundFrames = 0;           // its frames the estimate has had since it appeared or last forgot it
     int64_t lastSound = INT64_MIN;     // the mix's position at the last of them
+
+    // Hearing: per frame kept, its sent bins summed per component (left power, right power, the
+    // cross), in the layout numbered hearSerial, from frame hearFrom on; and what its last turn found
+    std::vector<float> hear;
+    uint32_t hearSerial = 0;
+    uint64_t hearFrom = 0;
+    Hearing::Heard heard {};
 
     void forget ()
     {
@@ -247,7 +293,8 @@ struct Analyzer::Part
 
 Analyzer::Analyzer (Link& link)
     : link_ (link), parts_ (kSlotCount), gone_ (kSlotCount, 0), frame_ (std::make_unique<FrameRecord> ()), scene_ (std::make_unique<Scene> ()),
-      estHas_ (kSlotCount, 0)
+      estHas_ (kSlotCount, 0), coverSums_ (kSlotCount), coverGains_ (kSlotCount), coverGeneration_ (kSlotCount, 0), coverE_ (kSlotCount, -1),
+      estimatedNow_ (kSlotCount, 0), masking_ (emptyMasking (kSceneNoSlot))
 {
 }
 
@@ -359,6 +406,7 @@ void Analyzer::follow (uint32_t index, Part& part, double seconds)
         part.spectraHalf[at] = half;
         part.paired[at] = 0;
         part.spectraStep[at] = steps_;
+        hearFrame (index, part, f, first);
     }
 }
 
@@ -621,6 +669,7 @@ void Analyzer::step (double seconds)
     if (response_ != kResponseFast && response_ != kResponseSlow)
         response_ = kResponseNormal;
     windows_ = responseWindows (response_);
+    listeningDb_ = listeningDb (link_.header ().listening.load (std::memory_order_relaxed));
 
     const uint32_t me = Os::currentProcessId ();
     for (uint32_t i = 0; i < kSlotCount; ++i)
@@ -656,6 +705,7 @@ void Analyzer::step (double seconds)
         }
     }
 
+    maskingFocus ();
     estimate ();
 
     Part* mix = parts_[0] && parts_[0]->known ? parts_[0].get () : nullptr;
@@ -665,6 +715,11 @@ void Analyzer::step (double seconds)
         fill (mixOwn, 0, *mix, nullptr);
     Scene& scene = *scene_;
     scene.parts = 0;
+    int live = 0;
+    for (const auto& p : parts_)
+        live += p ? 1 : 0;
+    const uint32_t turns = static_cast<uint32_t> (hearingTurns (live));
+    std::fill (estimatedNow_.begin (), estimatedNow_.end (), uint8_t {0});
     for (uint32_t i = 0; i < kSlotCount; ++i)
     {
         if (!parts_[i])
@@ -683,7 +738,14 @@ void Analyzer::step (double seconds)
             fill (out, i, part, i == 0 || !mix ? nullptr : &mixOwn);
         if (i != 0 && estHas_[i])
             fillEstimated (out, i, part, mix ? &mixOwn : nullptr);
+        estimatedNow_[i] = (out.flags & kSceneEstimated) ? 1 : 0;
+        if (i % turns == steps_ % turns)
+            hear (i, part, out);
+        putHearing (out, part);
     }
+    if (steps_ % kHearingTurns == 0)
+        maskingWork ();
+    scene.masking = masking_;
     scene.solves = static_cast<uint64_t> (est_.solves ());
     scene.response = response_;
 
@@ -723,6 +785,7 @@ void Analyzer::estimate ()
         mixFed_ = stage->spectraCount;
         solveWanted_ = false;
         rolesSeen_ = ~uint64_t (0);
+        maskingStart ();
     }
 
     // the parts: a new instance in a slot starts with no history
@@ -779,6 +842,38 @@ void Analyzer::estimate ()
     const int n = est_.parts ();
     feed_.resize (static_cast<size_t> (n));
     const double forget = kEstimateForgetsSeconds * stage->sampleRate;
+
+    // the masking's: the focus, and the parts that may cover it with their gains as they stand
+    // (a part in the solve; a bus left it), when Hearing's components are of the Stage's frames
+    focusE_ = -1;
+    std::fill (coverE_.begin (), coverE_.end (), -1);
+    const HearingLayout& h = hearing_;
+    if (focus_ != kSceneNoSlot && focus_ != 0 && maskSerial_ != 0 && maskSerial_ == h.serial && h.size == stage->size &&
+        h.first == stage->firstBin && h.bins == stage->bins && h.sampleRate == stage->sampleRate)
+        focusE_ = est_.find (focus_);
+    if (focusE_ >= 0)
+    {
+        maskForget_ = std::exp (-2.0 / (est_.frameRate () * windows_.longSeconds));
+        const size_t values = 2 * static_cast<size_t> (kCoverValues) * coverStride_;
+        for (int e = 0; e < n; ++e)
+        {
+            const uint32_t k = est_.key (e);
+            if (e == focusE_ || !est_.inSolve (e) || !parts_[k])
+                continue;
+            coverE_[k] = e;
+            std::vector<float>& sums = coverSums_[k];
+            if (sums.size () != values || coverGeneration_[k] != parts_[k]->generation)
+            {
+                sums.assign (values, 0.0f);
+                coverGeneration_[k] = parts_[k]->generation;
+            }
+            std::array<float, kBands * 4>& g = coverGains_[k];
+            for (int b = 0; b < kBands; ++b)
+                for (int side = 0; side < 2; ++side)
+                    for (int c = 0; c < 2; ++c)
+                        g[static_cast<size_t> (4 * b + 2 * side + c)] = static_cast<float> (est_.gain (e, side, b, c));
+        }
+    }
     while (mixFed_ < have)
     {
         const size_t at = static_cast<size_t> (mixFed_ % kept);
@@ -810,6 +905,8 @@ void Analyzer::estimate ()
             continue;
         }
         est_.addFrame (feed_.data (), stage->spectra.data () + at * stage->bins * 4, half);
+        if (focusE_ >= 0)
+            maskFrame (feed_.data (), stage->spectra.data () + at * stage->bins * 4, half);
         if (est_.solveDue ())
             solveWanted_ = true;
         for (int e = 0; e < n; ++e)
@@ -936,6 +1033,671 @@ void Analyzer::fillEstimated (ScenePart& out, uint32_t index, Part& part, const 
     out.fit = den > 0.0 ? static_cast<float> (num / den) : 0.0f;
     if (part.soundFrames >= static_cast<int64_t> (std::llround (kEstimatedAfterSeconds * est_.frameRate ())))
         out.flags |= kSceneEstimated;
+}
+
+// Hearing's components for frames of this shape: below 500 Hz every bin its own, above it the bins
+// of each half Cam (from 500 Hz) within a band (records.h, whose gains the Estimated layer takes)
+// together, at their mean frequency. Allocates.
+void Analyzer::hearingLayout (double sampleRate, uint32_t size, uint32_t first, uint32_t bins)
+{
+    HearingLayout& h = hearing_;
+    h.sampleRate = sampleRate;
+    h.size = size;
+    h.first = first;
+    h.bins = bins;
+    ++h.serial;
+    h.compOf.assign (2 * static_cast<size_t> (bins), -1);
+    h.hz.clear ();
+    h.band.clear ();
+    std::vector<int> members;
+    const double camFrom = Hearing::camOf (kHearingSingleBelowHz);
+    long lastKey = -1;
+    int lastBand = -1;
+    for (uint32_t j = 0; j < 2 * bins; ++j)
+    {
+        const double f = static_cast<double> (first + j) * sampleRate / size;
+        if (f < kBandEdgesHz[0] || f >= kBandEdgesHz[kBands])
+            continue;
+        int b = kBands - 1;
+        while (b > 0 && f < kBandEdgesHz[b])
+            --b;
+        const bool single = f < kHearingSingleBelowHz;
+        const long key = single ? -1 : static_cast<long> (std::floor ((Hearing::camOf (f) - camFrom) / kHearingGroupCams));
+        if (single || key != lastKey || b != lastBand)
+        {
+            h.hz.push_back (0.0);
+            h.band.push_back (b);
+            members.push_back (0);
+        }
+        lastKey = key;
+        lastBand = b;
+        const size_t c = h.hz.size () - 1;
+        h.hz[c] += f;
+        ++members[c];
+        h.compOf[j] = static_cast<int> (c);
+    }
+    for (size_t c = 0; c < h.hz.size (); ++c)
+        h.hz[c] /= members[c];
+    // each half's sent bins by component: the even half's i-th is bin first + 2 i, the other's one more
+    for (uint32_t half = 0; half < 2; ++half)
+    {
+        h.sentFrom[half].assign (h.hz.size (), 0);
+        h.sentTo[half].assign (h.hz.size (), 0);
+        for (uint32_t i = 0; i < bins; ++i)
+        {
+            const int c = h.compOf[half + 2 * static_cast<size_t> (i)];
+            if (c < 0)
+                continue;
+            if (h.sentTo[half][static_cast<size_t> (c)] == 0)
+                h.sentFrom[half][static_cast<size_t> (c)] = static_cast<int> (i);
+            h.sentTo[half][static_cast<size_t> (c)] = static_cast<int> (i) + 1;
+        }
+    }
+    h.ear.setComponents (h.hz.data (), static_cast<int> (h.hz.size ()));
+    const size_t comps = h.hz.size ();
+    hearSums_.assign (2 * comps * 3, 0.0f);
+    hearPower_.assign (comps, 0.0);
+    hearScratch_.assign (static_cast<size_t> (h.ear.scratchFloats ()), 0.0f);
+}
+
+// A frame's sent bins into its row of the part's components. The layout follows the Stage's
+// frames (the first part's until the Stage has one); a part whose frames have another shape is
+// not heard.
+void Analyzer::hearFrame (uint32_t index, Part& part, const FrameRecord& f, uint32_t first)
+{
+    HearingLayout& h = hearing_;
+    if (h.sampleRate != f.sampleRate || h.size != f.size || h.first != first || h.bins != f.binCount)
+    {
+        if (h.serial != 0 && index != 0)
+            return;
+        hearingLayout (f.sampleRate, f.size, first, f.binCount);
+    }
+    const size_t comps = h.hz.size ();
+    const uint64_t at = part.frameCount - 1;
+    if (part.hearSerial != h.serial)
+    {
+        part.hear.assign (static_cast<size_t> (kFramesKept) * comps * 3, 0.0f);
+        part.hearSerial = h.serial;
+        part.hearFrom = at;
+    }
+    float* row = part.hear.data () + static_cast<size_t> (at % kFramesKept) * comps * 3;
+    const uint32_t half = std::min<uint32_t> (f.firstBin - first, 1);
+    const int* from = h.sentFrom[half].data ();
+    const int* to = h.sentTo[half].data ();
+    for (size_t c = 0; c < comps; ++c)
+    {
+        float pl = 0.0f, pr = 0.0f, cx = 0.0f;
+        for (int i = from[c]; i < to[c]; ++i)
+        {
+            const float* x = f.bins[i];
+            pl += x[0] * x[0] + x[1] * x[1];
+            pr += x[2] * x[2] + x[3] * x[3];
+            cx += x[0] * x[2] + x[1] * x[3];
+        }
+        row[3 * c] = pl;
+        row[3 * c + 1] = pr;
+        row[3 * c + 2] = cx;
+    }
+}
+
+// A part's components over its long window (as fill left it), as power at the listener with both
+// sides summed (core/hearing): its own, or as the mix has it through the estimate's gains for
+// estimate part e (-1: its own). Each half of the bins is taken over its own frames, so a window
+// needs a frame of each.
+bool Analyzer::hearingPowers (const Part& part, int e, std::vector<double>& power)
+{
+    const HearingLayout& h = hearing_;
+    if (h.serial == 0 || part.hearSerial != h.serial || part.frameCount == 0)
+        return false;
+    const uint64_t hi = part.frameCount;
+    const uint64_t lo = std::max ({part.longSums.lo, part.hearFrom, hi - std::min<uint64_t> (hi, kFramesKept)});
+    if (lo >= hi)
+        return false;
+    const size_t comps = h.hz.size (), stride = comps * 3;
+    std::fill (hearSums_.begin (), hearSums_.end (), 0.0f);
+    uint32_t count[2] = {0, 0};
+    for (uint64_t i = lo; i < hi; ++i)
+    {
+        const size_t at = static_cast<size_t> (i % kFramesKept);
+        const int half = (part.frames[at].flags & kFlagOtherHalf) ? 1 : 0;
+        ++count[half];
+        const float* row = part.hear.data () + at * stride;
+        float* sum = hearSums_.data () + static_cast<size_t> (half) * stride;
+        for (size_t k = 0; k < stride; ++k)
+            sum[k] += row[k];
+    }
+    if (count[0] == 0 || count[1] == 0)
+        return false;
+    // a Hann frame's one-sided power sum S is a mean square of 16 S / (3 N^2)
+    const double unit = Hearing::powerAt (16.0 / (3.0 * static_cast<double> (h.size) * h.size), listeningDb_);
+    const double w0 = unit / count[0], w1 = unit / count[1];
+    const float* s0 = hearSums_.data ();
+    const float* s1 = s0 + stride;
+    power.resize (comps);
+    for (size_t c = 0; c < comps; ++c)
+    {
+        const double pl = s0[3 * c] * w0 + s1[3 * c] * w1;
+        const double pr = s0[3 * c + 1] * w0 + s1[3 * c + 1] * w1;
+        const double cx = s0[3 * c + 2] * w0 + s1[3 * c + 2] * w1;
+        double p = pl + pr;
+        if (e >= 0)
+        {
+            const int b = h.band[c];
+            p = 0.0;
+            for (int side = 0; side < 2; ++side)
+            {
+                const double a = est_.gain (e, side, b, 0), g = est_.gain (e, side, b, 1);
+                p += a * a * pl + g * g * pr + 2.0 * a * g * cx;
+            }
+        }
+        power[c] = std::max (p, 0.0);
+    }
+    return true;
+}
+
+// What the ear hears of a part on its own, on its turn: an Estimated part at its level in the mix
+// (through the estimate's gains), any other part (and the mix) at its own level; nothing masking it.
+void Analyzer::hear (uint32_t index, Part& part, const ScenePart& out)
+{
+    const int e = index != 0 && (out.flags & kSceneEstimated) ? est_.find (index) : -1;
+    if (!hearingPowers (part, e, hearPower_))
+    {
+        part.heard = Hearing::Heard {};
+        return;
+    }
+    hearing_.ear.excitation (hearPower_.data (), hearScratch_.data (), hearE_.data ());
+    Hearing::specificLoudness (hearE_.data (), hearN_.data ());
+    part.heard = Hearing::summarise (hearN_.data (), hearN_.data ());
+}
+
+void Analyzer::putHearing (ScenePart& out, const Part& part) const noexcept
+{
+    const Hearing::Heard& h = part.heard;
+    out.hy = static_cast<float> (h.centreHz);
+    out.hyLow = static_cast<float> (h.lowHz);
+    out.hyHigh = static_cast<float> (h.highHz);
+    out.sone = static_cast<float> (h.sone);
+    for (int b = 0; b < kSceneOctaves; ++b)
+        out.octave[b] = h.octave[static_cast<size_t> (b)];
+}
+
+// The part the Stage's window points at, from the header: another part, another instance of it or
+// another layout of Hearing's components starts its sums afresh.
+void Analyzer::maskingFocus ()
+{
+    const uint32_t f = link_.header ().focus.load (std::memory_order_relaxed);
+    const uint32_t slot = f >= 1 && f <= kSlotCount ? f - 1 : kSceneNoSlot;
+    const uint64_t generation = slot != kSceneNoSlot && parts_[slot] ? parts_[slot]->generation : 0;
+    if (slot != focus_ || generation != focusGeneration_ || maskSerial_ != hearing_.serial)
+    {
+        focus_ = slot;
+        focusGeneration_ = generation;
+        maskingStart ();
+    }
+}
+
+// The focus's sums afresh, in the layout of Hearing's components as it stands: its values are not
+// ready until it has sounded again for a few frames of each half. Allocates.
+void Analyzer::maskingStart ()
+{
+    const HearingLayout& h = hearing_;
+    maskSerial_ = h.serial;
+    const size_t bins = 2 * static_cast<size_t> (h.bins);
+    maskSums_.assign (bins * kMaskValues, 0.0);
+    coverStride_ = (h.bins + 3) / 4 * 4;
+    maskMono_.assign (2 * static_cast<size_t> (coverStride_), 0.0f);
+    for (int half = 0; half < 2; ++half)
+    {
+        maskW_[half] = maskW2_[half] = 0.0;
+        maskFrames_[half] = 0;
+    }
+    for (std::vector<float>& c : coverSums_)
+        c.clear ();
+    // per bin, the even half's then the other's: its band, from its component (none: not heard)
+    binBand_.assign (bins, -1);
+    for (uint32_t half = 0; half < 2 && h.serial != 0; ++half)
+        for (uint32_t i = 0; i < h.bins; ++i)
+        {
+            const int c = h.compOf[half + 2 * static_cast<size_t> (i)];
+            binBand_[half * h.bins + i] = c < 0 ? -1 : h.band[static_cast<size_t> (c)];
+        }
+    compOctave_.resize (h.hz.size ());
+    for (size_t c = 0; c < h.hz.size (); ++c)
+        compOctave_[c] = octaveOf (h.hz[c]);
+    coverOn_.fill (1);
+    coverRunsMake ();
+    masking_ = emptyMasking (focus_);
+}
+
+// The bins the covers' sums are kept for, those heard in the octave bands now on, as runs of bins
+// in one band each. Allocates.
+void Analyzer::coverRunsMake ()
+{
+    const HearingLayout& h = hearing_;
+    for (uint32_t half = 0; half < 2; ++half)
+    {
+        std::vector<CoverRun>& runs = coverRuns_[half];
+        runs.clear ();
+        for (uint32_t i = 0; i < h.bins && h.serial != 0; ++i)
+        {
+            const int c = h.compOf[half + 2 * static_cast<size_t> (i)];
+            if (c < 0 || !coverOn_[static_cast<size_t> (compOctave_[static_cast<size_t> (c)])])
+                continue;
+            const int b = binBand_[half * h.bins + i];
+            if (!runs.empty () && runs.back ().to == i && runs.back ().band == b)
+                ++runs.back ().to;
+            else
+                runs.push_back ({i, i + 1, b});
+        }
+    }
+}
+
+// A frame of the mix with the focus's frame of the same moment into its sums, and with each other
+// part's in the solve into that part's; with forgetting over the long window. Each frame weighs as
+// much as the focus's own power in it: the part is masked at the moments it sounds, as loud as it
+// is then (a drum's hits, not the long average its gaps thin out); frames of its silence weigh nothing.
+void Analyzer::maskFrame (const float* const* feed, const float* mix, int half)
+{
+    const float* x = feed[focusE_];
+    if (!x)
+        return;
+    const uint32_t bins = hearing_.bins;
+    const size_t base = static_cast<size_t> (half) * bins;
+    const int* band = binBand_.data () + base;
+    double weight = 0.0;
+    for (uint32_t i = 0; i < bins; ++i)
+        if (band[i] >= 0)
+        {
+            const float* y = x + 4 * static_cast<size_t> (i);
+            weight += static_cast<double> (y[0]) * y[0] + static_cast<double> (y[1]) * y[1] + static_cast<double> (y[2]) * y[2] +
+                      static_cast<double> (y[3]) * y[3];
+        }
+    if (!(weight > 0.0))
+        return;
+    const double lam = maskForget_;
+    maskW_[half] = lam * maskW_[half] + weight;
+    maskW2_[half] = lam * lam * maskW2_[half] + weight * weight;
+    ++maskFrames_[half];
+    double* s = maskSums_.data () + base * kMaskValues;
+    float* const monoRe = maskMono_.data (); // this half's bins
+    float* const monoIm = monoRe + coverStride_;
+    for (uint32_t i = 0; i < bins; ++i, s += kMaskValues)
+    {
+        const double lr = x[4 * i], li = x[4 * i + 1], rr = x[4 * i + 2], ri = x[4 * i + 3];
+        monoRe[i] = static_cast<float> (lr + rr);
+        monoIm[i] = static_cast<float> (li + ri);
+        if (band[i] < 0)
+            continue;
+        const float* m = mix + 4 * static_cast<size_t> (i);
+        const double ar = m[0], ai = m[1], br = m[2], bi = m[3]; // the mix's left and right
+        // conj (u) v = u.re v.re + u.im v.im + i (u.re v.im - u.im v.re)
+        const double v[kMaskValues] = {lr * lr + li * li,
+                                       rr * rr + ri * ri,
+                                       lr * rr + li * ri,
+                                       lr * ri - li * rr,
+                                       lr * ar + li * ai,
+                                       lr * ai - li * ar,
+                                       rr * ar + ri * ai,
+                                       rr * ai - ri * ar,
+                                       lr * br + li * bi,
+                                       lr * bi - li * br,
+                                       rr * br + ri * bi,
+                                       rr * bi - ri * br,
+                                       ar * ar + ai * ai,
+                                       br * br + bi * bi,
+                                       (lr + rr) * (lr + rr) + (li + ri) * (li + ri)};
+        for (int k = 0; k < kMaskValues; ++k)
+            s[k] = lam * s[k] + weight * v[k];
+    }
+
+    const float lf = static_cast<float> (lam), wf = static_cast<float> (weight);
+    const int n = est_.parts ();
+    for (int e = 0; e < n; ++e)
+    {
+        const uint32_t key = est_.key (e);
+        if (coverE_[key] != e)
+            continue;
+        float* const c0 = coverSums_[key].data () + static_cast<size_t> (half) * kCoverValues * coverStride_;
+        float* const c1 = c0 + coverStride_;
+        float* const c2 = c1 + coverStride_;
+        float* const c3 = c2 + coverStride_;
+        const float* q = feed[e];
+        if (!q)
+        {
+            for (const CoverRun& r : coverRuns_[half])
+                for (uint32_t i = r.from; i < r.to; ++i)
+                {
+                    c0[i] *= lf;
+                    c1[i] *= lf;
+                    c2[i] *= lf;
+                    c3[i] *= lf;
+                }
+            continue;
+        }
+        const float* g = coverGains_[key].data ();
+        for (const CoverRun& r : coverRuns_[half])
+        {
+            const float* gb = g + 4 * r.band; // its left and right into the mix's left, then into its right
+            uint32_t i = r.from;
+#if MIXDOME_PAIR_SSE2
+            const __m128 aL = _mm_set1_ps (gb[0]), gL = _mm_set1_ps (gb[1]), aR = _mm_set1_ps (gb[2]), gR = _mm_set1_ps (gb[3]);
+            const __m128 keep = _mm_set1_ps (lf), by = _mm_set1_ps (wf);
+            for (; i + 4 <= r.to; i += 4)
+            {
+                // four bins, each Re L, Im L, Re R, Im R, turned into each of those for the four
+                __m128 lr = _mm_loadu_ps (q + 4 * static_cast<size_t> (i)), li = _mm_loadu_ps (q + 4 * static_cast<size_t> (i) + 4);
+                __m128 rr = _mm_loadu_ps (q + 4 * static_cast<size_t> (i) + 8), ri = _mm_loadu_ps (q + 4 * static_cast<size_t> (i) + 12);
+                _MM_TRANSPOSE4_PS (lr, li, rr, ri);
+                const __m128 pr = _mm_loadu_ps (monoRe + i), pi = _mm_loadu_ps (monoIm + i);
+                const __m128 qr = _mm_add_ps (lr, rr), qi = _mm_add_ps (li, ri);
+                const __m128 lre = _mm_add_ps (_mm_mul_ps (aL, lr), _mm_mul_ps (gL, rr)), lim = _mm_add_ps (_mm_mul_ps (aL, li), _mm_mul_ps (gL, ri));
+                const __m128 rre = _mm_add_ps (_mm_mul_ps (aR, lr), _mm_mul_ps (gR, rr)), rim = _mm_add_ps (_mm_mul_ps (aR, li), _mm_mul_ps (gR, ri));
+                const __m128 v0 = _mm_add_ps (_mm_mul_ps (pr, qr), _mm_mul_ps (pi, qi));
+                const __m128 v1 = _mm_sub_ps (_mm_mul_ps (pr, qi), _mm_mul_ps (pi, qr));
+                const __m128 v2 = _mm_add_ps (_mm_mul_ps (qr, qr), _mm_mul_ps (qi, qi));
+                const __m128 v3 = _mm_add_ps (_mm_add_ps (_mm_mul_ps (lre, lre), _mm_mul_ps (lim, lim)), _mm_add_ps (_mm_mul_ps (rre, rre), _mm_mul_ps (rim, rim)));
+                _mm_storeu_ps (c0 + i, _mm_add_ps (_mm_mul_ps (keep, _mm_loadu_ps (c0 + i)), _mm_mul_ps (by, v0)));
+                _mm_storeu_ps (c1 + i, _mm_add_ps (_mm_mul_ps (keep, _mm_loadu_ps (c1 + i)), _mm_mul_ps (by, v1)));
+                _mm_storeu_ps (c2 + i, _mm_add_ps (_mm_mul_ps (keep, _mm_loadu_ps (c2 + i)), _mm_mul_ps (by, v2)));
+                _mm_storeu_ps (c3 + i, _mm_add_ps (_mm_mul_ps (keep, _mm_loadu_ps (c3 + i)), _mm_mul_ps (by, v3)));
+            }
+#endif
+            for (; i < r.to; ++i)
+            {
+                const float* y = q + 4 * static_cast<size_t> (i);
+                const float pr = monoRe[i], pi = monoIm[i];
+                const float qr = y[0] + y[2], qi = y[1] + y[3];
+                const float lre = gb[0] * y[0] + gb[1] * y[2], lim = gb[0] * y[1] + gb[1] * y[3]; // into the mix's left
+                const float rre = gb[2] * y[0] + gb[3] * y[2], rim = gb[2] * y[1] + gb[3] * y[3]; // and right
+                c0[i] = lf * c0[i] + wf * (pr * qr + pi * qi);
+                c1[i] = lf * c1[i] + wf * (pr * qi - pi * qr);
+                c2[i] = lf * c2[i] + wf * (qr * qr + qi * qi);
+                c3[i] = lf * c3[i] + wf * (lre * lre + lim * lim + rre * rre + rim * rim);
+            }
+        }
+    }
+}
+
+// The focus's loudness within the rest when its level is moved by db (Hearing's partial loudness)
+double Analyzer::heardAt (double db)
+{
+    const double g = std::pow (10.0, db / 10.0);
+    for (size_t c = 0; c < maskT_.size (); ++c)
+    {
+        maskSig_[c] = maskT_[c] * g;
+        maskTot_[c] = maskSig_[c] + maskR_[c];
+    }
+    hearing_.ear.excitation (maskSig_.data (), hearScratch_.data (), maskES_.data ());
+    hearing_.ear.excitation (maskTot_.data (), hearScratch_.data (), maskETot_.data ());
+    Hearing::partialSpecificLoudness (maskES_.data (), maskETot_.data (), maskN_.data ());
+    return Hearing::loudness (maskN_.data ());
+}
+
+// The focus's masking, four times a second: the part as the mix has it over the long window
+// against the rest (its sums), per octave band, heard out, and the parts that cover it most.
+void Analyzer::maskingWork ()
+{
+    if (focus_ == kSceneNoSlot)
+    {
+        masking_ = emptyMasking (focus_);
+        return;
+    }
+    const Part* part = parts_[focus_].get ();
+    const int e = focus_ != 0 && part ? est_.find (focus_) : -1;
+    SceneMasking m = emptyMasking (focus_);
+    if (e < 0)
+    {
+        m.flags = kMaskingNoPlace; // the mix itself, or a part whose frames are not the mix's shape
+        masking_ = m;
+        return;
+    }
+    const HearingLayout& h = hearing_;
+    if (maskSerial_ == 0 || maskSerial_ != h.serial || maskFrames_[0] < kMaskingReadyFrames || maskFrames_[1] < kMaskingReadyFrames)
+    {
+        masking_ = m; // not ready: too few of its frames yet
+        return;
+    }
+    const size_t comps = h.hz.size ();
+    maskT_.assign (comps, 0.0);
+    maskR_.assign (comps, 0.0);
+    maskSig_.resize (comps);
+    maskTot_.resize (comps);
+    const double unit = Hearing::powerAt (16.0 / (3.0 * static_cast<double> (h.size) * h.size), listeningDb_);
+
+    // Per bin, each side of the mix split by its fit on the focus's two channels: the fit is the focus
+    // as the mix has it, with all that goes with it (its other microphones, its doubles, the buses it
+    // goes through), the remainder the rest. The fit is held, by 1e-3 of the focus's power in the bin
+    // and kMaskHold of its mean power over the bins, so that where the focus has next to nothing it
+    // takes next to nothing of the mix. Each the mean over the frames as weighed, set right for the
+    // fit's degrees of freedom (one channel and as much of the other as is not the first's, less what
+    // the hold takes) against the frames it had (as many as the weights' spread makes them): by
+    // chance the fit takes that share of the rest with it, given back here. The focus's share is summed
+    // per component as found, chance taking from it as often as adding, and only the sum kept at 0 or over.
+    double restOctave[kSceneOctaves] = {};
+    for (uint32_t half = 0; half < 2; ++half)
+    {
+        const double w = maskW_[half];
+        const double neff = maskW2_[half] > 0.0 ? w * w / maskW2_[half] : 0.0;
+        const double* s = maskSums_.data () + static_cast<size_t> (half) * h.bins * kMaskValues;
+        double mean = 0.0;
+        int heard = 0;
+        for (uint32_t i = 0; i < h.bins; ++i)
+            if (h.compOf[half + 2 * static_cast<size_t> (i)] >= 0)
+            {
+                mean += s[static_cast<size_t> (i) * kMaskValues] + s[static_cast<size_t> (i) * kMaskValues + 1];
+                ++heard;
+            }
+        const double floor = heard > 0 ? kMaskHold * mean / heard : 0.0;
+        for (uint32_t i = 0; i < h.bins; ++i, s += kMaskValues)
+        {
+            const int c = h.compOf[half + 2 * static_cast<size_t> (i)];
+            if (c < 0 || !(w > 0.0))
+                continue;
+            const double own = s[0] + s[1];
+            const double hold = 1e-3 * own + floor;
+            const double a00 = s[0] + hold, a11 = s[1] + hold;
+            const double cr = s[2], ci = s[3];
+            const double det = a00 * a11 - (cr * cr + ci * ci);
+            double resid = 0.0, fitted = 0.0;
+            for (int side = 0; side < 2; ++side)
+            {
+                const double* b = s + 4 + 4 * side;
+                const double b0r = b[0], b0i = b[1], b1r = b[2], b1i = b[3];
+                double fit = 0.0;
+                if (det > 0.0)
+                {
+                    // conj (b0) a01 b1, its real part
+                    const double tr = b0r * cr + b0i * ci, ti = b0r * ci - b0i * cr;
+                    fit = (a11 * (b0r * b0r + b0i * b0i) + a00 * (b1r * b1r + b1i * b1i) - 2.0 * (tr * b1r - ti * b1i)) / det;
+                }
+                fit = std::clamp (fit, 0.0, s[12 + side]);
+                resid += s[12 + side] - fit;
+                fitted += fit;
+            }
+            double dof = 0.0;
+            if (s[0] > 0.0 && s[1] > 0.0)
+                dof = 2.0 - std::min ((cr * cr + ci * ci) / (s[0] * s[1]), 1.0);
+            else if (s[0] > 0.0 || s[1] > 0.0)
+                dof = 1.0;
+            dof *= own > 0.0 ? own / (own + 2.0 * hold) : 0.0;
+            const double chance = neff > 0.0 ? std::min (dof / neff, 0.5) : 0.0;
+            const double r = resid / w / (1.0 - chance);
+            maskR_[static_cast<size_t> (c)] += r * unit;
+            maskT_[static_cast<size_t> (c)] += (fitted / w - r * chance) * unit;
+            restOctave[compOctave_[static_cast<size_t> (c)]] += r;
+        }
+    }
+
+    // Per octave band: how far it stands over the threshold the rest sets, and its own loudness
+    for (size_t c = 0; c < comps; ++c)
+    {
+        maskT_[c] = std::max (maskT_[c], 0.0);
+        maskTot_[c] = maskT_[c] + maskR_[c];
+    }
+    hearing_.ear.excitation (maskT_.data (), hearScratch_.data (), maskES_.data ());
+    hearing_.ear.excitation (maskTot_.data (), hearScratch_.data (), maskETot_.data ());
+    Hearing::octaveMargins (maskES_.data (), maskETot_.data (), m.marginDb);
+    // and its loudness alone and within the rest: what the rest takes of it, per octave band
+    std::array<double, Hearing::kGrid> within {};
+    Hearing::specificLoudness (maskES_.data (), maskN_.data ());
+    Hearing::partialSpecificLoudness (maskES_.data (), maskETot_.data (), within.data ());
+    const Hearing::Heard heard = Hearing::summarise (within.data (), maskN_.data ());
+
+    // Heard out: the level, within kHeardOutRangeDb of its own, where its partial loudness reaches
+    // the criterion, as a margin over the listeners'. Found by false position on the logarithm of
+    // that loudness (the Illinois way), from a range about the level its largest margin points to,
+    // widened to the whole when the level is not in it.
+    float largest = kSceneNoMargin;
+    for (const float g : m.marginDb)
+        largest = std::max (largest, g);
+    const double guess = largest > kSceneNoMargin ? std::clamp (-static_cast<double> (largest), -kHeardOutRangeDb, kHeardOutRangeDb) : 0.0;
+    auto over = [this] (double db) { return std::log10 (std::max (heardAt (db), 1e-12) / kHeardOutCriterionSone); };
+    double lo = std::max (guess - kHeardOutFirstDb, -kHeardOutRangeDb), hi = std::min (guess + kHeardOutFirstDb, kHeardOutRangeDb);
+    double fLo = over (lo), fHi = over (hi);
+    if (fLo >= 0.0 && lo > -kHeardOutRangeDb)
+    {
+        hi = lo;
+        fHi = fLo;
+        lo = -kHeardOutRangeDb;
+        fLo = over (lo);
+    }
+    else if (fHi < 0.0 && hi < kHeardOutRangeDb)
+    {
+        lo = hi;
+        fLo = fHi;
+        hi = kHeardOutRangeDb;
+        fHi = over (hi);
+    }
+    if (fHi >= 0.0)
+    {
+        double at = hi;
+        if (fLo >= 0.0)
+            at = lo; // heard even at the range's foot
+        else
+            for (int k = 0, side = 0; k < kHeardOutSteps && hi - lo > kHeardOutCloseDb; ++k)
+            {
+                at = (lo * fHi - hi * fLo) / (fHi - fLo);
+                const double f = over (at);
+                if (std::abs (f) < 1e-4)
+                    break;
+                if (f >= 0.0)
+                {
+                    hi = at;
+                    fHi = f;
+                    if (side > 0)
+                        fLo *= 0.5;
+                    side = 1;
+                }
+                else
+                {
+                    lo = at;
+                    fLo = f;
+                    if (side < 0)
+                        fHi *= 0.5;
+                    side = -1;
+                }
+            }
+        m.heardOutDb = static_cast<float> (-at - kHeardOutListenerDb);
+    }
+
+    // The covers' sums are kept from now on in the bands where the focus has something to hear (a
+    // band coming in starts from nothing)
+    std::array<uint8_t, kSceneOctaves> on {};
+    for (int o = 0; o < kSceneOctaves; ++o)
+        on[static_cast<size_t> (o)] = m.marginDb[o] != kSceneNoMargin ? 1 : 0;
+    if (on != coverOn_)
+    {
+        for (uint32_t half = 0; half < 2; ++half)
+            for (uint32_t i = 0; i < h.bins; ++i)
+            {
+                const int c = h.compOf[half + 2 * static_cast<size_t> (i)];
+                const size_t o = c < 0 ? 0 : static_cast<size_t> (compOctave_[static_cast<size_t> (c)]);
+                if (c < 0 || !on[o] || coverOn_[o])
+                    continue;
+                for (std::vector<float>& sums : coverSums_)
+                    if (!sums.empty ())
+                        for (int k = 0; k < kCoverValues; ++k)
+                            sums[(static_cast<size_t> (half) * kCoverValues + static_cast<size_t> (k)) * coverStride_ + i] = 0.0f;
+            }
+        coverOn_ = on;
+        coverRunsMake ();
+    }
+
+    // Covers: each part's power in the mix less what of it is coherent with the focus, against the
+    // rest, per octave band, weighted by the loudness the rest takes of the focus there
+    double weight[kSceneOctaves] = {}, weights = 0.0;
+    for (int o = 0; o < kSceneOctaves; ++o)
+        if (m.marginDb[o] != kSceneNoMargin && restOctave[o] > 0.0)
+        {
+            const size_t b = static_cast<size_t> (o);
+            weight[o] = std::max (static_cast<double> (heard.octaveAlone[b]) - heard.octave[b], 0.0);
+            weights += weight[o];
+        }
+    struct Cover
+    {
+        double share;
+        uint32_t slot;
+        bool with;
+    };
+    std::array<Cover, kSceneCovers> best {};
+    for (Cover& b : best)
+        b = {0.0, kSceneNoSlot, false};
+    for (uint32_t k = 0; k < kSlotCount && weights > 0.0; ++k)
+    {
+        if (coverE_[k] < 0 || !estimatedNow_[k] || coverSums_[k].empty ())
+            continue;
+        double covering[kSceneOctaves] = {}, going[kSceneOctaves] = {}, all[kSceneOctaves] = {};
+        for (uint32_t half = 0; half < 2; ++half)
+        {
+            const double w = maskW_[half];
+            const double* ss = maskSums_.data () + static_cast<size_t> (half) * h.bins * kMaskValues;
+            const float* c0 = coverSums_[k].data () + static_cast<size_t> (half) * kCoverValues * coverStride_;
+            const float* c1 = c0 + coverStride_;
+            const float* c2 = c1 + coverStride_;
+            const float* c3 = c2 + coverStride_;
+            for (const CoverRun& r : coverRuns_[half])
+                for (uint32_t i = r.from; i < r.to; ++i)
+                {
+                    if (!(c3[i] > 0.0f))
+                        continue;
+                    const double pp = ss[static_cast<size_t> (i) * kMaskValues + 14], qq = c2[i];
+                    const double cross = static_cast<double> (c0[i]) * c0[i] + static_cast<double> (c1[i]) * c1[i];
+                    const double coh = pp > 0.0 && qq > 0.0 ? std::min (cross / (pp * qq), 1.0) : 0.0;
+                    const size_t o = static_cast<size_t> (compOctave_[static_cast<size_t> (h.compOf[half + 2 * static_cast<size_t> (i)])]);
+                    covering[o] += c3[i] * (1.0 - coh) / w;
+                    going[o] += c3[i] * coh;
+                    all[o] += c3[i];
+                }
+        }
+        double score = 0.0, goes = 0.0;
+        for (int o = 0; o < kSceneOctaves; ++o)
+            if (weight[o] > 0.0)
+            {
+                score += weight[o] * std::min (covering[o] / restOctave[o], 1.0);
+                goes += all[o] > 0.0 ? weight[o] * going[o] / all[o] : 0.0;
+            }
+        score /= weights;
+        if (score > best[kSceneCovers - 1].share)
+        {
+            // said of a part much of whose sound goes with the focus (another microphone of the same
+            // instrument, or one its bleed fills): only what of it does not go with it covers it
+            best[kSceneCovers - 1] = {score, k, goes / weights >= kMaskingGoesWith};
+            std::sort (best.begin (), best.end (), [] (const Cover& a, const Cover& b) { return a.share > b.share; });
+        }
+    }
+    for (int i = 0; i < kSceneCovers; ++i)
+    {
+        const Cover& b = best[static_cast<size_t> (i)];
+        if (b.share >= kMaskingCoverShown)
+        {
+            m.coverSlot[i] = b.slot;
+            m.coverShare[i] = static_cast<float> (b.share);
+            if (b.with)
+                m.coverWith |= 1u << i;
+        }
+    }
+    m.flags = kMaskingReady;
+    masking_ = m;
 }
 
 } // namespace MixDome

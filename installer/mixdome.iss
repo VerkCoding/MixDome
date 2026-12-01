@@ -5,7 +5,7 @@
 ; host scans, C:\Program Files\Common Files\VST3; the user guide (README.md), the licence and the notices go
 ; into Program Files\MixDome with the uninstaller. tools/package.py builds it and passes:
 ;
-;   /DMixDomeVersion=0.0.1  /DBundle=<the built MixDome.vst3>  /DRepo=<this repository>  /O<out>
+;   /DMixDomeVersion=0.0.2  /DBundle=<the built MixDome.vst3>  /DRepo=<this repository>  /O<out>
 ;
 ; Administrator rights by default. /CURRENTUSER on Setup's command line installs for the current
 ; user alone (the bundle into %LOCALAPPDATA%\Programs\Common\VST3): for the tests, which then

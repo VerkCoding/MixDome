@@ -9,7 +9,7 @@ It is two VST3 plug-ins in one file:
 
 MixDome never changes your audio, your mix or your project. It runs only on your computer, sends nothing over the network and needs no account. It is free and open source software under the AGPL-3.0.
 
-Version 0.0.1 is a beta for Windows. It has been tested in REAPER, Cubase and Fender Studio Pro (see [Hosts](#hosts)). Other DAWs that load VST3 plug-ins should work, and reports of how they do are welcome.
+Version 0.0.2 is a beta for Windows. It has been tested in REAPER, Cubase and Fender Studio Pro (see [Hosts](#hosts)). Other DAWs that load VST3 plug-ins should work, and reports of how they do are welcome.
 
 VST and Cubase are trademarks of Steinberg Media Technologies GmbH. REAPER is a trademark of Cockos Incorporated. Other product names are trademarks of their owners. MixDome is not made by any of these companies.
 
@@ -21,7 +21,7 @@ VST and Cubase are trademarks of Steinberg Media Technologies GmbH. REAPER is a 
 
 ## Install
 
-With the installer: close your DAW, then run `MixDome-0.0.1-setup.exe`. It needs administrator rights and puts `MixDome.vst3` in `C:\Program Files\Common Files\VST3`, the folder every DAW scans. The DAW must be closed because Windows does not let a program replace a plug-in that another program has loaded.
+With the installer: close your DAW, then run `MixDome-0.0.2-setup.exe`. It needs administrator rights and puts `MixDome.vst3` in `C:\Program Files\Common Files\VST3`, the folder every DAW scans. The DAW must be closed because Windows does not let a program replace a plug-in that another program has loaded.
 
 This beta is not signed, so Windows may show "Windows protected your PC" when you run the installer. If you downloaded it from MixDome's GitHub page, choose *More info*, then *Run anyway*.
 
@@ -49,7 +49,7 @@ The top bar of the window shows how much of the mix the parts explain, for examp
 | What you see | What it means |
 |---|---|
 | Left or right | Where you hear the part. The speakers stand at 30° on each side. |
-| Low or high | The part's spectral centre, from 40 Hz at the floor to 12 kHz at the top. The scale is on the back wall. Your ears and the speakers' tweeters are at 3 kHz, where hearing is most sensitive, so a part drawn above your ears has its centre above 3 kHz. |
+| Low or high | Where you hear the part in frequency, from 20 Hz at the floor to 20 kHz at the top (see [Hearing and Signal](#hearing-and-signal)). The scale is on the back wall. Your ears and the speakers' tweeters are at 3 kHz, where hearing is most sensitive, so a part drawn above your ears is heard above 3 kHz. |
 | Near and big, or far and small | The part's level in the mix, against the whole mix. The rings on the floor mark 0, -10, -20 and -30 dB. Quieter parts are also drawn fainter. This is level, not distance: a quiet part is drawn far back whatever it sounds like. |
 | Stretched sideways | A wide part: its left and right have little in common. A mono part is round. |
 | An outline | A bus or a return. |
@@ -58,6 +58,25 @@ The top bar of the window shows how much of the mix the parts explain, for examp
 The *Key* in the corner of the window sums this up.
 
 Each part is drawn where the mix puts it: after its fader, pan and width and the buses it goes through. MixDome works this out from the mix itself and reads no routing from the DAW, so it works the same way in every host. Until it has heard about a second of a part, it draws the part as it sounds on its own track, before its fader and pan, and marks it "own". A part that falls silent moves back and fades away.
+
+## Hearing and Signal
+
+The two buttons in the top bar choose what the height means:
+
+- *Hearing* (the default) puts a part where your ear finds its loudness: the centre of its loudness at its level in the mix, after the ear's sensitivity to each frequency at your listening level. A kick is heard near 1 kHz, from its click, although most of its power is in its thump.
+- *Signal* puts a part where its power lies: its spectral centre. The same kick sits near 40 Hz.
+
+The list's Centre column follows the choice, and a part's details give both. In Hearing, the selected part or the one under the mouse also gets a thin bar from where a quarter of its loudness lies to where three quarters do.
+
+Hearing assumes you listen on speakers in front of you at the level set in *Settings > Listening*. It uses a standard loudness model (Moore and Glasberg's, behind ISO 532-2). The height is each part's loudness as if nothing else played: in a full mix the model would hear almost every part as covered by the rest, which is not what listeners report.
+
+What covers a part is shown in its details instead, for the part you select or point at:
+
+- Under each octave band, how far the part stands above (+) or under (-) the threshold that the rest of the mix sets there. The band is drawn in the part's colour when it is 3 dB or more over, paler within 3 dB of the threshold, and grey when it is under.
+- *Heard out*: how far the part's level is above (+) or under (-) where the average listener stops picking it out of the mix. This comes from a published listening test with 656 listeners (Hake and others, 2023). At 0 dB the average listener only just picks it out. People differ from the average by several dB either way, and a part under 0 dB can still be heard as part of the sound of the mix.
+- *Covered most by*: the parts that cover it most, with their shares. What goes with the part in the mix (its other microphones, its doubles, the buses it goes through) is heard with it and never counts as covering it. A part that is partly the same sound, such as another microphone of the same instrument or one that its bleed reaches, is marked "(partly the same sound)", and only the rest of its sound counts.
+
+These values take about a second of the part's sound to work out, and they follow the music: a part that plays in bursts is judged at its bursts.
 
 ## Buses and returns
 
@@ -70,11 +89,13 @@ A Node on an effect's return can be marked as a return.
 ## The window
 
 - *3D*, *Top* and *Front* change the view. Drag on the stage to turn it, and use the mouse wheel to move closer or further away.
-- *Settings* holds three choices:
+- *Signal* and *Hearing* choose what the height means (see [Hearing and Signal](#hearing-and-signal)).
+- *Settings* holds four choices:
   - *Response* sets how fast the parts follow the music. Normal places each part by its last half second (left or right, and width) and its last second (height and level). Fast uses half those times, Slow twice.
+  - *Listening*: how loud you listen, for Hearing. *Normal* means pink noise at -20 dBFS in one channel plays at 83 dB SPL from its speaker (a common studio calibration); *Quiet* is 10 dB under that and *Loud* 10 dB over.
   - *Hide under*: parts more than this many dB under the loudest part are not drawn, so noise floors and bleed do not clutter the stage. The default is 40 dB.
   - *Theme*: *Dark* (the default), *Light*, or *Windows*, which follows the dark or light setting Windows has for apps.
-- *List* shows or hides the panel on the right. At its top are the selected part's details. Below them, every part is listed with its numbers, nearest first. The list holds still while the mouse is over it, and its order changes at most once a second.
+- *List* shows or hides the panel on the right. At its top are the details of the part under the mouse, or else of the selected part. Below them, every part is listed with its numbers, nearest first. The list holds still while the mouse is over it, and its order changes at most once a second.
 - *About* gives a short version of this page.
 
 Click a part, on the stage or in the list, to see its numbers, to give it your own name or colour, to mark it as a part, a bus or a return, or to hide it. You can also double-click a name in the list to rename it.
@@ -104,7 +125,7 @@ Tested for this beta:
 ## What it costs
 
 - A Node uses about 0.04 % of one processor core at 48 kHz (0.08 % at 96 kHz), and almost nothing while there is no Stage in the session.
-- The Stage's analysis runs on its own thread, never on the audio thread. It uses about 1.5 % of one core with 64 parts, 3.3 % with 128 and 16 % with 256 (measured in REAPER on an AMD Ryzen 7 5700X3D).
+- The Stage's analysis runs on its own thread, never on the audio thread. It uses about 1.4 % of one core with 64 parts, 4 % with 128 and 17 % with 256, and about 0.3 % more while you select or point at a part (measured on an AMD Ryzen 7 5700X3D).
 - Each DAW session reserves 65.3 MB of memory for the link between the Nodes and the Stage. Windows only commits memory for the Nodes in use, about 127 KB each. While the Stage's window is open it runs in Microsoft Edge WebView2's own processes; nothing runs for it while it is closed.
 
 ## Privacy
@@ -127,6 +148,9 @@ Projects saved with MixDome still open without it. The DAW reports the plug-ins 
 - Windows and VST3 only for now: no macOS, AU, AAX or CLAP.
 - Two Nodes that carry nearly the same signal, such as a doubled take or two microphones on one source, share their total level correctly but not the split between them.
 - Processing on the master after the Stage, such as a limiter or a tape effect, makes the stage wrong. Keep the Stage before it.
+- Hearing works on the level at the Stage, before the master's processing. If a limiter there adds level, set *Listening* to match what you actually hear.
+- Hearing assumes speakers in front of you and normal hearing. It does not model the help that panning gives in hearing a part out, or how familiar the music is to you.
+- The heard-out margin comes from a test with lead vocals, guitar, bass and piano. For drums and effects it is the same model, not a tested figure.
 
 ## Help and feedback
 
@@ -136,7 +160,7 @@ Open an issue on [MixDome's GitHub page](https://github.com/VerkCoding/MixDome/i
 
 - MixDome is licensed under the [GNU Affero General Public License v3.0 only](LICENSE). Use it for any audio work, paid or not: the music, mixes and renders you make with it are yours.
 - The name "MixDome" is not licensed under the AGPL. A modified version must use another name.
-- Includes the Steinberg VST3 SDK (MIT licence), [choc](https://github.com/Tracktion/choc) (ISC licence) with Microsoft's WebView2 loader (Microsoft's redistributable licence), and [three.js](https://threejs.org/) (MIT licence). See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+- Includes the Steinberg VST3 SDK (MIT licence), [choc](https://github.com/Tracktion/choc) (ISC licence) with Microsoft's WebView2 loader (Microsoft's redistributable licence), [three.js](https://threejs.org/) (MIT licence), and, as data, numbers of the loudness model behind Hearing from two open implementations of it (BSD-2-Clause and GPL-3.0). See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 - For other licensing terms, contact the author.
 
 Copyright (C) 2026 VerkCoding.

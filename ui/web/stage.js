@@ -19,6 +19,14 @@
 //   - the response setting: fast, normal or slow, kept here per user like the
 //     threshold, goes to the analysis by mixdomeResponse(name) when the page is ready and when it
 //     changes; each scene says which one it was worked out with (r);
+//   - the height: Hearing (where the ear hears each part, the centre of its loudness at its level
+//     in the mix, core/hearing) or Signal (its spectral centre), switched in the top bar and kept
+//     per user, Hearing until the user switches; the listening level Hearing works at, quiet,
+//     normal or loud, goes to the analysis by mixdomeListening(name) as the response does;
+//   - masking: the part whose details are shown goes to the analysis by mixdomeFocus(slot), -1
+//     for none, and each scene carries what covers it (m): per octave band how far it stands over
+//     or under the threshold the rest of the mix sets, how far its level stands over where the
+//     average listener picks an instrument out of a mix, and the parts that cover it most;
 //   - the top bar shows how much of the mix the parts explain (stage_map.mixFit), and a notice
 //     when it stays low, the usual sign of processing after the Stage.
 // In a plain browser (no plug-in) the page waits; window.mixdome.scene can be called by hand.
@@ -38,6 +46,7 @@ const PALETTES = {
 };
 let PALETTE = document.documentElement.dataset.theme === "light" ? PALETTES.light : PALETTES.dark;
 const F_STAGE = 1, F_RUNNING = 2, F_SILENT = 4, F_LAG = 8, F_FREE = 16, F_EST = 32, F_FOUNDBUS = 64, F_INSOLVE = 128, F_OFFLINE = 256;
+const M_READY = 1, M_NOPLACE = 2, NO_VALUE = -1000; // the masking's flags, and a value it does not have
 const FADE_DB = 18;  // how far back a silent part moves while it fades
 const FADE_TAU = 0.45; // seconds: how fast it fades
 const call = (name, ...args) => { const f = window[name]; if (typeof f === "function") try { f(...args); } catch (e) {} };
@@ -64,7 +73,7 @@ const at = (az, dist, y) => vec(M.posOf(az, dist, y));
 // The room: the floor with its level rings, the back wall's height scale, ear level (3 kHz)
 // through the speakers' tweeters and the listener's ears, the speakers on their stands, the listener.
 const RINGS_DB = [0, -10, -20, -30];
-const SCALE_HZ = [100, 1000, 10000];
+const DECADES_HZ = [100, 1000, 10000];
 const room = new THREE.Group(); scene.add(room);
 function line(points, color, opacity = 1) {
   const l = new THREE.Line(new THREE.BufferGeometry().setFromPoints(points),
@@ -101,11 +110,11 @@ function buildRoom() {
     const speaker = Math.abs(a) === M.SPEAKER_DEG;
     line([at(a, 0.35, 0.005), at(a, M.FLOOR_R, 0.005)], speaker ? second : grid, speaker ? 0.35 : a === 0 ? 0.45 : 0.28);
   }
-  // the back wall: its edges, its top, and the height scale at 100 Hz, 1 kHz and 10 kHz
+  // the back wall: its edges, and the height scale from 20 Hz to 20 kHz (its top), the decades
+  // stronger than the lines between them
   const top = M.BASE + M.HEIGHT;
   for (const a of [-M.FLOOR_DEG, M.FLOOR_DEG]) line([at(a, M.FLOOR_R, 0), at(a, M.FLOOR_R, top)], grid, 0.45);
-  for (const hz of SCALE_HZ) line(arc(M.FLOOR_R, M.yOf(hz)), grid, 0.3);
-  line(arc(M.FLOOR_R, top), grid, 0.2);
+  for (const hz of M.SCALE_HZ) line(arc(M.FLOOR_R, M.yOf(hz)), grid, DECADES_HZ.includes(hz) ? 0.3 : hz === M.Y_HI ? 0.2 : 0.14);
   // ear level, on the wall and as the listening triangle between the speakers and the listener
   line(arc(M.FLOOR_R, M.EAR_Y), accent, 0.6);
   const spk = [-M.SPEAKER_DEG, M.SPEAKER_DEG].map((s) => at(s, M.SPEAKER_DIST, M.EAR_Y));
@@ -160,7 +169,9 @@ guide("3 kHz, ear level", at(M.FLOOR_DEG + 3, M.FLOOR_R, M.EAR_Y), "lbl guide ea
 guide("you", new THREE.Vector3(0, M.EAR_Y + 0.42, 0));
 guide("L 30°", at(-M.SPEAKER_DEG, M.SPEAKER_DIST, M.EAR_Y + 0.5));
 guide("R 30°", at(M.SPEAKER_DEG, M.SPEAKER_DIST, M.EAR_Y + 0.5));
-for (const hz of SCALE_HZ) guide(hz >= 1000 ? `${hz / 1000} kHz` : `${hz} Hz`, at(M.FLOOR_DEG + 3, M.FLOOR_R, M.yOf(hz)));
+// the decades first, then the rest of the scale where there is room for it
+for (const hz of DECADES_HZ.concat(M.SCALE_HZ.filter((f) => !DECADES_HZ.includes(f))))
+  guide(hz >= 1000 ? `${hz / 1000} kHz` : `${hz} Hz`, at(M.FLOOR_DEG + 3, M.FLOOR_R, M.yOf(hz)));
 for (const db of RINGS_DB) guide(db === 0 ? "0 dB, the mix" : `−${-db} dB`, at(M.FLOOR_DEG + 4, M.distOf(db), 0.02));
 
 // ---------- the parts ----------
@@ -168,6 +179,7 @@ const sphereGeo = new THREE.SphereGeometry(1, 32, 20);
 const footGeo = new THREE.CircleGeometry(1, 32); footGeo.rotateX(-Math.PI / 2); // a part's mark on the floor
 const parts = new Map(); // by slot
 let loudestRel = 0, mixPart = null, lastScene = null, pendingAck = null, appliedNumber = null, sceneAt = 0;
+let masking = null; // what covers the focus, from the newest scene (applyScene)
 let threshold = 40;
 { const v = Number(store.get("mixdome-stage-floor")); if (v >= 20 && v <= 60) threshold = v; }
 // the response setting: the analysis's windows (X and width over 0.25, 0.5 or 1 s; height and
@@ -175,6 +187,14 @@ let threshold = 40;
 const RESPONSES = ["normal", "fast", "slow"]; // as the link numbers them
 let response = "normal", sceneResponse = null;
 { const v = store.get("mixdome-stage-response"); if (RESPONSES.includes(v)) response = v; }
+// the height (above): Hearing or Signal; appliedHeight is the one the newest scene was drawn by
+const HEIGHTS = ["hearing", "signal"];
+let height = "hearing", appliedHeight = null;
+{ const v = store.get("mixdome-stage-height"); if (HEIGHTS.includes(v)) height = v; }
+// the listening level for Hearing: pink noise at -20 dBFS in one channel heard at 73, 83 or 93 dB SPL
+const LISTENINGS = ["normal", "quiet", "loud"]; // as the link numbers them
+let listening = "normal";
+{ const v = store.get("mixdome-stage-listening"); if (LISTENINGS.includes(v)) listening = v; }
 // the analysis details (its cost, each part's lag): shown only on request, from About
 let dev = store.get("mixdome-stage-dev") === "1";
 const allLabels = () => guides.map((g) => g.L).concat([...parts.values()].map((p) => p.L));
@@ -218,7 +238,7 @@ function applyLabels(list) {
   for (const l of list || []) labelsOf.set(l.s, l);
   for (const p of parts.values()) dress(p);
   renderList();
-  showDetail(hovered || selected, true);
+  showDetail(detailed(), true);
 }
 function setPart(p, what) {
   if (!p) return;
@@ -248,15 +268,22 @@ function dropPart(p) {
   if (pointed === p) pointed = null;
 }
 
-// A scene from the plug-in: [slot, flags, x, y (Hz), z (dB against the mix), width (%), lag,
-// lag peak, offset, and the same four Estimated, and the fit] for each part, slot 0 the mix
-// itself. The Own values when the part is not Estimated (F_EST), the Estimated ones when it is.
+// A scene from the plug-in: p, [slot, flags, x, y (Hz), z (dB against the mix), width (%), lag,
+// lag peak, offset, and the same four Estimated, and the fit; then Hearing's: the centre of the
+// part's loudness (Hz, 0 for none), where a quarter and three quarters of it lie below, its
+// loudness (sones) and that by octave band, 31.5 Hz to 16 kHz] for each part, slot 0 the mix
+// itself. The Own values when the part is not Estimated (F_EST), the Estimated ones when it is;
+// Hearing's at its level in the mix when Estimated, else as its track sends it. m, the masking of
+// the focus: [slot (-1 none), flags, heard out (dB), the octave bands' margins (dB), [[slot,
+// share, 1 when much of its sound goes with the focus] of the parts covering it most]], NO_VALUE
+// where there is none.
 // null: no Stage holds the session's stage (a second Stage's window whose first was removed):
 // the stage empties and the window waits for one.
 function applyScene(s) {
   if (!s) {
     lastScene = null;
     mixPart = null;
+    masking = null;
     for (const p of parts.values()) dropPart(p);
     parts.clear();
     appliedNumber = null;
@@ -273,8 +300,9 @@ function applyScene(s) {
   const seen = new Set();
   mixPart = null;
   for (const a of s.p || []) {
-    const [slot, flags, x, hz, z, width, lag, peak, offset, ex, ey, ez, ew, fit] = a;
-    if (flags & F_STAGE) { mixPart = { x, hz, width, flags }; continue; }
+    const [slot, flags, x, hz, z, width, lag, peak, offset, ex, ey, ez, ew, fit, hy, hyLo, hyHi, sone, oct] = a;
+    const hear = typeof hy === "number" ? { hz: hy, lo: hyLo, hi: hyHi, sone, oct: oct || [], inMix: (flags & F_EST) !== 0 } : null;
+    if (flags & F_STAGE) { mixPart = { x, hz, width, flags, hear }; continue; }
     seen.add(slot);
     let p = parts.get(slot);
     if (!p) { p = newPart(slot); parts.set(slot, p); }
@@ -284,27 +312,35 @@ function applyScene(s) {
     p.foundBus = (flags & F_FOUNDBUS) !== 0;
     if (quiet) {
       // silent, or its Node no longer runs: it moves back from where it was last heard and fades
-      p.tgt = p.last ? Object.assign({}, p.last, { fading: true }) : null;
+      p.tgt = p.last ? Object.assign({}, p.last, { fading: true, hz: height === "hearing" ? p.last.heardHz : p.last.sigHz }) : null;
       continue;
     }
-    // the fit kept with the values: a part gone silent keeps the one it had when last heard (the
-    // scene's own is 0 then, with nothing of it in the window)
-    p.tgt = p.est ? { az: ex, hz: ey, rel: ez, width: ew, corr: M.corrOfWidth(ew), fading: false, est: true, fit }
-      : { az: x, hz, rel: z, width, corr: M.corrOfWidth(width), fading: false, est: false };
+    // the height by the switch: Hearing's centre, or (before its first, or with nothing of it
+    // heard) the last it had, else Signal's; the fit kept with the values: a part gone silent
+    // keeps the one it had when last heard (the scene's own is 0 then, with nothing of it in the window)
+    const sigHz = p.est ? ey : hz;
+    if (hear && hear.hz > 0) p.lastHeardHz = hear.hz;
+    const heardHz = p.lastHeardHz || sigHz;
+    const shown = height === "hearing" ? heardHz : sigHz;
+    p.tgt = p.est ? { az: ex, hz: shown, sigHz, heardHz, hear, rel: ez, width: ew, corr: M.corrOfWidth(ew), fading: false, est: true, fit }
+      : { az: x, hz: shown, sigHz, heardHz, hear, rel: z, width, corr: M.corrOfWidth(width), fading: false, est: false };
     p.last = p.tgt;
   }
   for (const [slot, p] of parts) if (!seen.has(slot)) { dropPart(p); parts.delete(slot); } // its Node was removed
+  masking = Array.isArray(s.m) ? { slot: s.m[0], flags: s.m[1], heardOut: s.m[2], margins: s.m[3] || [], covers: s.m[4] || [] } : null;
   loudestRel = -Infinity;
   for (const p of parts.values()) if (p.tgt && !p.tgt.fading && !hiddenByUser(p)) loudestRel = Math.max(loudestRel, p.tgt.rel);
   if (loudestRel === -Infinity) loudestRel = 0;
   appliedNumber = s.n;
+  appliedHeight = height;
   sceneResponse = RESPONSES[s.r] || null;
   pendingAck = s.n; // answered after the next screen frame is drawn
   renderState();
   showMix();
   showMatch();
   showCost();
-  if (selected || hovered) showDetail(hovered || selected);
+  if (detailed()) showDetail(detailed());
+  else if (focusSent !== -1) showDetail(null); // its part has gone
 }
 
 // What a part's look does not say by itself: [short mark, why]
@@ -319,6 +355,30 @@ function marks(p) {
   if (t.corr !== null && t.corr < 0) m.push(["anti-phase", "its left and right are out of phase: heard wider than the speakers, and they cancel in mono"]);
   if (p.debug && (p.debug.flags & F_FREE)) m.push(["own clock", "its host's play position does not follow the audio (a play rate other than 1): it counts on its own, and is left out of lining up with the mix"]);
   return m;
+}
+
+// The spread of one part in Hearing, the selected one or the one under the mouse: a thin upright
+// bar from where a quarter of its heard loudness lies below to where three quarters do.
+const spreadMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.8, depthWrite: false });
+const spreadBar = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.016, 1, 8), spreadMat);
+const spreadCapGeo = new THREE.CylinderGeometry(0.075, 0.075, 0.012, 20);
+const spreadCaps = [new THREE.Mesh(spreadCapGeo, spreadMat), new THREE.Mesh(spreadCapGeo, spreadMat)];
+for (const o of [spreadBar, ...spreadCaps]) { o.visible = false; o.renderOrder = 2; scene.add(o); }
+let spreadFor = null, spreadLo = 0, spreadHi = 0;
+function showSpread(dt) {
+  const q = height === "hearing" ? pointed || hovered || selected : null;
+  const h = q && q.show && q.tgt ? q.tgt.hear : null;
+  const on = !!(h && h.lo > 0 && h.hi > 0);
+  for (const o of [spreadBar, ...spreadCaps]) o.visible = on;
+  if (!on) { spreadFor = null; return; }
+  const lo = M.yOf(h.lo), hi = M.yOf(h.hi);
+  if (spreadFor !== q) { spreadFor = q; spreadLo = lo; spreadHi = hi; spreadMat.color.set(q.color); }
+  else { spreadLo = M.ease(spreadLo, lo, dt); spreadHi = M.ease(spreadHi, hi, dt); }
+  const at = q.mesh.position;
+  spreadBar.position.set(at.x, (spreadLo + spreadHi) / 2, at.z);
+  spreadBar.scale.set(1, Math.max(0.002, spreadHi - spreadLo), 1);
+  spreadCaps[0].position.set(at.x, spreadLo, at.z);
+  spreadCaps[1].position.set(at.x, spreadHi, at.z);
 }
 
 // ---------- each screen frame ----------
@@ -360,6 +420,7 @@ function update(dt) {
     d.setXYZ(0, pos.x, 0, pos.z); d.setXYZ(1, pos.x, Math.max(0, pos.y - c.r), pos.z); d.needsUpdate = true;
     p.drop.material.opacity = (lit ? 0.7 : 0.16 * w) * p.fade;
   }
+  showSpread(dt);
   const hidden = [...parts.values()].filter((p) => p.tgt && !p.tgt.fading && !p.show && !hiddenByUser(p)).length;
   if (hidden !== hiddenShown) {
     hiddenShown = hidden;
@@ -498,7 +559,14 @@ function showMix() {
   if (rendering()) { setClass(el, "muted"); setText(el, "The stage comes back when the host plays again"); return; }
   if (ownClock()) { setClass(el, "muted"); setText(el, "The host plays at another rate: the mix cannot be lined up, parts shown as on their own tracks"); return; }
   setClass(el, "muted nums");
-  setText(el, mixPart && mixPart.hz > 0 ? `Mix: ${fmtAz(mixPart.x) === "centre" ? "centred" : fmtAz(mixPart.x)}, ${Math.round(mixPart.width)} % wide, spectral centre ${fmtHz(mixPart.hz)}` : "");
+  const c = mixCentre();
+  setText(el, mixPart && mixPart.hz > 0 ? `Mix: ${fmtAz(mixPart.x) === "centre" ? "centred" : fmtAz(mixPart.x)}, ${Math.round(mixPart.width)} % wide, ` +
+    `${height === "hearing" ? "heard" : "spectral"} centre ${c > 0 ? fmtHz(c) : "-"}` : "");
+}
+// the mix's centre by the switch (0: none yet)
+function mixCentre() {
+  if (!mixPart) return 0;
+  return height === "hearing" ? (mixPart.hear && mixPart.hear.hz > 0 ? mixPart.hear.hz : 0) : mixPart.hz;
 }
 // How much of the mix the parts explain (stage_map.mixFit), eased over about a second; a notice
 // when it stays under 60 % for 6 s. Hidden is hidden until it has been back over 75 %.
@@ -541,10 +609,65 @@ function setDev(on) {
   store.set("mixdome-stage-dev", on ? "1" : "0");
   $("devbtn").textContent = on ? "Hide analysis details" : "Show analysis details";
   showCost();
-  showDetail(hovered || selected, true);
+  showDetail(detailed(), true);
 }
 const roleChip = (p) => roleOf(p) === "part" ? "" : `<span class="role">${roleOf(p)}</span>`;
+// What the ear makes of the part (Hearing): its loudness and where the middle half of it lies, and
+// its loudness by octave band; and, for the part whose details are shown, what covers it
+// (masking): each band in its colour where it stands over the threshold the rest of the mix sets,
+// faint near it, grey under it, with the margin in dB beneath.
+const OCTAVE_NAMES = ["31", "63", "125", "250", "500", "1k", "2k", "4k", "8k", "16k"];
+const OCTAVE_HZ = ["31.5 Hz", "63 Hz", "125 Hz", "250 Hz", "500 Hz", "1 kHz", "2 kHz", "4 kHz", "8 kHz", "16 kHz"];
+const fmtSone = (v) => `${v >= 10 ? v.toFixed(0) : v.toFixed(1)} sone`;
+const fmtSigned = (v) => `${v > 0.05 ? "+" : v < -0.05 ? "\u2212" : ""}${Math.abs(v).toFixed(0)}`;
+// the focus's masking when it is this part's
+const maskingOf = (p) => masking && masking.slot === p.slot ? masking : null;
+function heardOutText(p) {
+  const m = maskingOf(p), t = p.tgt;
+  if (!t || t.fading) return "-";
+  if (!m || !(m.flags & M_READY)) return "\u2026";
+  return m.heardOut === NO_VALUE ? "never" : `${fmtSigned(m.heardOut)} dB`;
+}
+function hearing(p) {
+  const t = p.tgt, h = t && t.hear;
+  if (!h || !(h.sone > 0)) return "";
+  const then = t.fading ? " when last heard" : "";
+  const m = !t.fading ? maskingOf(p) : null, ready = !!(m && (m.flags & M_READY));
+  const most = Math.max(...h.oct, 1e-9);
+  const cols = OCTAVE_NAMES.map((name, b) => {
+    const a = h.oct[b] || 0, g = ready ? m.margins[b] : NO_VALUE, has = ready && g !== NO_VALUE && a > 0;
+    const state = !has ? "" : M.coverState(g);
+    const tip = (a > 0 ? `${OCTAVE_HZ[b]} band: ${a >= 0.05 ? fmtSone(a) : "under 0.05 sone"}` : `${OCTAVE_HZ[b]} band: nothing`) +
+      (has ? `, ${Math.abs(g).toFixed(0)} dB ${g >= 0 ? "over" : "under"} the threshold the rest of the mix sets` : "");
+    return `<div class="oc" title="${esc(tip)}"><div class="ob"><i class="oh${state ? " " + state : ""}" style="height:${(100 * a / most).toFixed(1)}%;background:${esc(p.color)}"></i></div>` +
+      `<span>${name}</span>${ready ? `<span class="mg${state ? " " + state : ""}">${has ? fmtSigned(g) : ""}</span>` : ""}</div>`;
+  }).join("");
+  const where = `Loudness ${fmtSone(h.sone)}${t.est ? " at its level in the mix" : ", as on its own track"}${then}. Half of it lies between ${fmtHz(h.lo)} and ${fmtHz(h.hi)}.`;
+  return `<div class="hear"><div class="note">${esc(where)}</div>` +
+    `<div class="oct" aria-label="Loudness by octave band${ready ? ", and how far each stands over or under what the rest of the mix covers (dB)" : ""}">${cols}</div>` +
+    covering(p, m) + `</div>`;
+}
+// What covers it: heard out, and the parts covering it most
+function covering(p, m) {
+  const t = p.tgt;
+  if (t.fading) return "";
+  if (m && (m.flags & M_NOPLACE)) return `<div class="note">What covers it cannot be worked out: its frames are not like the mix's.</div>`;
+  if (!m || !(m.flags & M_READY)) return `<div class="note">Working out what covers it (about a second of its sound).</div>`;
+  const out = m.heardOut === NO_VALUE ? "The rest of the mix covers all of it, at any level near its own."
+    : m.heardOut >= 0 ? `Heard out: ${fmtSigned(m.heardOut)} dB over where the average listener stops picking an instrument out of a mix.`
+    : `Heard out: ${fmtSigned(m.heardOut)} dB, under where the average listener picks an instrument out of a mix: most would not hear it as a part of its own.`;
+  const names = m.covers.map(([slot, share, withIt]) => { const q = parts.get(slot); return q ? `${nameOf(q)} ${Math.round(100 * share)} %${withIt ? " (partly the same sound)" : ""}` : null; }).filter(Boolean);
+  const by = names.length ? `Covered most by ${names.join(", ")}.` : "No single part covers much of it: what does is spread over many.";
+  return `<div class="note" title="From a test of 656 listeners (Hake and others 2023, the musical scene analysis test): 0 dB is where the average one stops picking an instrument out of a mix; people differ from it by several dB either way">${esc(out)}</div>` +
+    `<div class="note" title="Of what covers it where the rest of the mix takes most of its loudness, the share each part makes. What goes with it in the mix (its other microphones, its doubles, the buses it goes through) is heard with it, never as covering it; a part that is partly the same sound (another microphone of the same instrument, or one its bleed fills) covers it only with the rest of its sound">${esc(by)}</div>`;
+}
+// the part whose details are shown: a row of the list under the mouse, else a part under it on the
+// stage, else the selected one; the analysis works out what covers that one (mixdomeFocus)
+const detailed = () => hovered || pointed || selected;
+let focusSent;
 function showDetail(p, labelsChanged = false) {
+  const slot = p ? p.slot : -1;
+  if (slot !== focusSent) { focusSent = slot; call("mixdomeFocus", slot); }
   const num = $("dnum");
   $("detail").classList.toggle("empty", !p);
   if (!p) {
@@ -558,7 +681,10 @@ function showDetail(p, labelsChanged = false) {
         <div><dt>Heard at</dt><dd>${fmtAz(t.az)}${then}</dd></div>
         <div><dt>Width</dt><dd>${w === null ? "-" : `${w} %`}</dd></div>
         <div><dt>Level in the mix</dt><dd>${fmtDb(t.rel)} dB${then}</dd></div>
-        <div><dt>Spectral centre</dt><dd>${t.hz > 0 ? fmtHz(t.hz) : "-"}</dd></div></dl>` +
+        <div title="How far its level stands over where the average listener stops picking an instrument out of a mix"><dt>Heard out</dt><dd>${heardOutText(p)}</dd></div>
+        <div><dt>Heard centre</dt><dd>${t.hear && t.hear.hz > 0 ? fmtHz(t.hear.hz) : "-"}</dd></div>
+        <div><dt>Spectral centre</dt><dd>${t.sigHz > 0 ? fmtHz(t.sigHz) : "-"}</dd></div></dl>` +
+        hearing(p) +
         `<div class="note">${t.est ? "In the mix: after its fader, pan and width and the buses it goes through, as estimated from the mix."
           : roleOf(p) === "bus" ? "A bus: drawn as it sounds on its own track (the estimate leaves buses out)."
           : p.foundBus ? "Own: as it sounds on its own track, until you say what it is (below)."
@@ -640,7 +766,7 @@ function pick(e, sticky) {
     if (r) r.tr.scrollIntoView({ block: "nearest" });
   } else if (p !== pointed) pointed = p;
   markRows();
-  showDetail(p || selected);
+  showDetail(detailed());
 }
 function setView(id) {
   for (const k of Object.keys(VIEWS)) $(k).setAttribute("aria-pressed", String(k === id));
@@ -669,7 +795,7 @@ canvas.addEventListener("pointermove", (e) => {
 const endPointer = (e) => { pointers.delete(e.pointerId); if (drag && !drag.moved && !drag.pinch) pick(e, true); if (!pointers.size) drag = null; };
 canvas.addEventListener("pointerup", endPointer);
 canvas.addEventListener("pointercancel", endPointer);
-canvas.addEventListener("pointerleave", () => { if (pointed) { pointed = null; markRows(); showDetail(hovered || selected); } });
+canvas.addEventListener("pointerleave", () => { if (pointed) { pointed = null; markRows(); showDetail(detailed()); } });
 canvas.addEventListener("wheel", (e) => { e.preventDefault(); cam.r = Math.max(4, Math.min(18, cam.r * (1 + Math.sign(e.deltaY) * 0.08))); setView(null); }, { passive: false });
 $("floor").value = String(threshold);
 $("floorv").textContent = `${threshold} dB`;
@@ -677,6 +803,29 @@ $("floor").addEventListener("input", (e) => {
   threshold = Number(e.target.value); $("floorv").textContent = `${threshold} dB`;
   store.set("mixdome-stage-floor", String(threshold));
   renderList();
+});
+function setHeight(h) {
+  height = h;
+  for (const k of HEIGHTS) $(`h${k}`).setAttribute("aria-pressed", String(k === h));
+  setText($("keyheight"), h === "hearing" ? "Height: where you hear it. Your ears are at 3 kHz." : "Height: spectral centre. Your ears are at 3 kHz.");
+  $("thcentre").title = h === "hearing" ? "Heard centre: where the ear hears it, the centre of its loudness at its level in the mix, and so how high it is drawn"
+    : "Spectral centre: where its sound sits in frequency, and so how high it is drawn";
+  if (lastScene) applyScene(lastScene); // drawn by the new height at once
+  showMix();
+  renderList();
+}
+for (const k of HEIGHTS) $(`h${k}`).addEventListener("click", () => {
+  setHeight(k);
+  store.set("mixdome-stage-height", k);
+});
+function setListening(l) {
+  listening = l;
+  for (const k of LISTENINGS) $(`l${k}`).setAttribute("aria-pressed", String(k === l));
+  call("mixdomeListening", l);
+}
+for (const k of LISTENINGS) $(`l${k}`).addEventListener("click", () => {
+  setListening(k);
+  store.set("mixdome-stage-listening", k);
 });
 function setResponse(r) {
   response = r;
@@ -701,7 +850,7 @@ function applyTheme() {
   buildRoom();
   for (const p of parts.values()) dress(p);
   renderList();
-  showDetail(hovered || selected, true);
+  showDetail(detailed(), true);
   call("mixdomeTheme", light);
 }
 for (const k of THEMES) $(`t${k}`).addEventListener("click", () => {
@@ -838,9 +987,9 @@ function renderList() {
   if (!lastScene) note("empty", "empty", "Waiting for the Stage…");
   else {
     const r = rows.get("mix") || makeRow("mix", "mix");
-    const m = mixPart && mixPart.hz > 0 ? mixPart : null;
+    const m = mixPart && mixPart.hz > 0 ? mixPart : null, mc = mixCentre();
     setRow(r, "mix", "The whole mix, for comparison: the levels below are against it");
-    setCells(r, ["", "The mix", m ? fmtLR(m.x) : "-", m ? "0.0" : "-", m ? fmtHz(m.hz) : "-", m ? `${Math.round(m.width)} %` : "-"]);
+    setCells(r, ["", "The mix", m ? fmtLR(m.x) : "-", m ? "0.0" : "-", m && mc > 0 ? fmtHz(mc) : "-", m ? `${Math.round(m.width)} %` : "-"]);
     setBar(r, m ? "100%" : "0%");
     keys.push("mix");
     let n = 0;
@@ -883,7 +1032,7 @@ function setHover(p) {
   if (p === hovered) return;
   hovered = p;
   markRows();
-  showDetail(p || selected);
+  showDetail(detailed());
 }
 const rowPart = (e) => { const tr = e.target.closest && e.target.closest("tr.part"); return tr ? parts.get(Number(tr.dataset.slot)) || null : null; };
 listBody.addEventListener("pointerover", (e) => setHover(rowPart(e)));
@@ -895,12 +1044,12 @@ listBody.addEventListener("click", (e) => {
   if (!p || e.detail > 1) return;
   selected = selected === p ? null : p;
   markRows();
-  showDetail(hovered || selected);
+  showDetail(detailed());
 });
 listBody.addEventListener("dblclick", (e) => {
   const p = rowPart(e), r = p && rows.get(p.slot);
   if (!r || r.editing || !e.target.closest("td.nm")) return;
-  selected = p; markRows(); showDetail(hovered || selected);
+  selected = p; markRows(); showDetail(detailed());
   const l = labelsOf.get(p.slot) || {}, was = (l.f & S_NAME) ? l.n : "";
   const input = document.createElement("input");
   input.type = "text"; input.maxLength = 60; input.spellcheck = false; input.className = "rename";
@@ -941,12 +1090,13 @@ function report() {
     const t = p.tgt;
     if (!t) { ps.push({ s: p.slot, none: 1, nm: nameOf(p), col: p.color, role: roleOf(p), mine: hiddenByUser(p) ? 1 : 0 }); continue; }
     const rel = t.fading ? t.rel - FADE_DB : t.rel;
-    ps.push({ s: p.slot, x: t.az, hz: t.hz, z: t.rel, w: t.width, fading: t.fading ? 1 : 0, shown: p.show ? 1 : 0, est: t.est ? 1 : 0,
+    ps.push({ s: p.slot, x: t.az, hz: t.hz, sh: t.sigHz, hh: t.hear ? t.hear.hz : null, z: t.rel, w: t.width, fading: t.fading ? 1 : 0, shown: p.show ? 1 : 0, est: t.est ? 1 : 0,
       found: p.foundBus ? 1 : 0, fit: p.debug ? p.debug.fit : null,
       nm: nameOf(p), col: p.color, role: roleOf(p), mine: hiddenByUser(p) ? 1 : 0,
       dist: M.distOf(rel), y: M.yOf(t.hz > 0 ? t.hz : 500), r: M.radOf(rel), across: M.acrossOf(M.widthDeg(t.corr), M.distOf(rel), M.radOf(rel)) });
   }
-  call("mixdomeReport", JSON.stringify({ n: appliedNumber, threshold, response, sceneResponse, loudestRel, mixFit: fitShown, work: stat(works), between: stat(times),
+  call("mixdomeReport", JSON.stringify({ n: appliedNumber, height: appliedHeight, listening, threshold, response, sceneResponse, loudestRel, mixFit: fitShown,
+    work: stat(works), between: stat(times),
     list: listOn ? stat(listWorks) : null, parts: ps }));
 }
 setInterval(report, 1000);
@@ -985,4 +1135,6 @@ showDetail(null);
 renderState();
 requestAnimationFrame((t) => { last = t; animate(t); });
 setResponse(response);
+setListening(listening);
+setHeight(height);
 call("mixdomeReady");

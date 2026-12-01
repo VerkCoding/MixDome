@@ -7,6 +7,7 @@
 
 #include "doctest/doctest.h"
 
+#include "core/hearing/hearing.h"
 #include "core/link/labels.h"
 #include "core/link/link.h"
 #include "core/link/slot_io.h"
@@ -164,6 +165,18 @@ std::vector<float> delayed (const std::vector<float>& x, int by)
 }
 
 const int kLen = 12 * 48000;
+
+// What the ear makes of a tone of this power at the listener (core/hearing), as a single component.
+Hearing::Heard toneHeard (double hz, double power)
+{
+    Hearing::Ear ear;
+    ear.setComponents (&hz, 1);
+    std::vector<float> scratch (static_cast<size_t> (ear.scratchFloats ()));
+    std::vector<double> e (Hearing::kGrid), n (Hearing::kGrid);
+    ear.excitation (&power, scratch.data (), e.data ());
+    Hearing::specificLoudness (e.data (), n.data ());
+    return Hearing::summarise (n.data (), n.data ());
+}
 
 } // namespace
 
@@ -443,6 +456,15 @@ TEST_CASE ("stage: the solves' share of a step grows with the square of the part
     CHECK (solveShareMicros (128) == doctest::Approx (1600.0));
     CHECK (solveShareMicros (144) == 2000.0); // 2025 by the square
     CHECK (solveShareMicros (256) == 2000.0);
+}
+
+TEST_CASE ("stage: each part is heard four times a second up to 65 parts, then 13 parts a step")
+{
+    CHECK (hearingTurns (0) == 5);
+    CHECK (hearingTurns (65) == 5); // 64 Nodes and the Stage
+    CHECK (hearingTurns (66) == 6);
+    CHECK (hearingTurns (129) == 10); // twice a second
+    CHECK (hearingTurns (257) == 20); // once
 }
 
 TEST_CASE ("stage: a lag under a whole sample is read, and left alone")
@@ -761,4 +783,275 @@ TEST_CASE ("stage: the long window's sums as it slides and changes its length")
             ++wrong;
     }
     CHECK (wrong == 0);
+}
+
+TEST_CASE ("stage: Hearing, each part on its own: at its own level until Estimated, then at its level in the mix")
+{
+    // a 1 kHz tone and a quieter noise, both mono, into a mix that has the tone at half its level;
+    // a silent Node
+    Rig rig ("hearing");
+    const std::vector<float> tone = Test::sine (48000.0, 1000.0, 0.25, kLen), hiss = Test::noise (71, 0.05, kLen);
+    Voice& a = rig.add (tone, tone);
+    Voice& b = rig.add (hiss, hiss);
+    Voice& quiet = rig.add (std::vector<float> (kLen, 0.0f), std::vector<float> (kLen, 0.0f));
+    std::vector<float> m (static_cast<size_t> (kLen));
+    for (size_t i = 0; i < m.size (); ++i)
+        m[i] = 0.5f * tone[i] + hiss[i];
+    rig.stage (m, m);
+    // the tone at the listener: each side's mean square at the calibration's level, both summed
+    auto toneAt = [] (double db) { return 2.0 * Hearing::powerAt (0.25 * 0.25 / 2.0, db); };
+    const Hearing::Heard sent = toneHeard (1000.0, toneAt (83.0));            // 94 dB SPL
+    const Hearing::Heard inMix = toneHeard (1000.0, 0.25 * toneAt (83.0));    // 88 dB SPL
+
+    rig.play (0.6); // not a second of its sound yet: its own level, as sent
+    {
+        const ScenePart& p = rig.part (a.slot);
+        REQUIRE ((p.flags & kSceneEstimated) == 0);
+        CHECK (p.sone == doctest::Approx (sent.sone).epsilon (0.03));
+        // where the model hears the tone: at this level well above it (the excitation spreads
+        // upward), within a quarter Cam (the window's spread of the tone over its bins)
+        CHECK (std::abs (Hearing::camOf (p.hy) - Hearing::camOf (sent.centreHz)) < 0.25);
+    }
+
+    rig.play (2.4);
+    const ScenePart pa = rig.part (a.slot), pb = rig.part (b.slot), pm = rig.part (0), pq = rig.part (quiet.slot);
+    REQUIRE ((pa.flags & kSceneEstimated) != 0);
+    // at its level in the mix, 6 dB under what it sends; nothing masking it
+    CHECK (pa.sone == doctest::Approx (inMix.sone).epsilon (0.03));
+    CHECK (std::abs (Hearing::camOf (pa.hy) - Hearing::camOf (inMix.centreHz)) < 0.25);
+    CHECK (pa.hyLow <= pa.hy);
+    CHECK (pa.hy <= pa.hyHigh);
+    // the octave strip: its 1 kHz band the largest, the bands summing to the whole
+    double sum = 0.0;
+    int largest = 0;
+    for (int o = 0; o < kSceneOctaves; ++o)
+    {
+        sum += pa.octave[o];
+        if (pa.octave[o] > pa.octave[largest])
+            largest = o;
+    }
+    CHECK (largest == 5);
+    CHECK (sum == doctest::Approx (pa.sone).epsilon (1e-3));
+    // the noise: heard high
+    CHECK (pb.hy > 2000.0f);
+    // the mix: louder than the tone in it
+    CHECK (pm.sone > pa.sone);
+    // nothing heard of a silent part
+    CHECK (pq.hy == 0.0f);
+    CHECK (pq.sone == 0.0f);
+
+    // the listening level, from the header as the Stage's window writes it, within a turn (5 steps)
+    struct Want
+    {
+        uint32_t written;
+        double db;
+    };
+    for (const Want w : {Want {kListeningLoud, 93.0}, Want {kListeningQuiet, 73.0}, Want {9, 83.0}, Want {kListeningNormal, 83.0}})
+    {
+        CAPTURE (w.written);
+        rig.link->headerMut ().listening.store (w.written);
+        rig.play (0.25);
+        CHECK (rig.part (a.slot).sone == doctest::Approx (toneHeard (1000.0, 0.25 * toneAt (w.db)).sone).epsilon (0.03));
+    }
+}
+
+namespace {
+
+// The masking of a 1 kHz tone (amplitude given) within a noise, the tone the window's focus
+// from the start, after `seconds`
+SceneMasking toneInNoise (double amplitude, double seconds, const char* name, ScenePart* tonePart = nullptr)
+{
+    Rig rig (name);
+    const std::vector<float> tone = Test::sine (48000.0, 1000.0, amplitude, kLen), hiss = Test::noise (81, 0.2, kLen);
+    Voice& a = rig.add (tone, tone);
+    rig.add (hiss, hiss);
+    rig.stage ();
+    rig.link->headerMut ().focus.store (static_cast<uint32_t> (a.slot) + 1);
+    rig.play (seconds);
+    if (tonePart)
+        *tonePart = rig.part (a.slot);
+    return rig.link->scene ().masking;
+}
+
+} // namespace
+
+TEST_CASE ("stage: masking of the part the window points at: none, not yet, then over the rest's threshold")
+{
+    Rig rig ("masking");
+    const std::vector<float> tone = Test::sine (48000.0, 1000.0, 0.05, kLen), hiss = Test::noise (81, 0.2, kLen);
+    Voice& a = rig.add (tone, tone);
+    Voice& b = rig.add (hiss, hiss);
+    rig.stage ();
+
+    rig.play (0.5); // no focus
+    CHECK (rig.link->scene ().masking.slot == kSceneNoSlot);
+    CHECK (rig.link->scene ().masking.flags == 0u);
+
+    rig.link->headerMut ().focus.store (static_cast<uint32_t> (a.slot) + 1);
+    rig.play (0.25); // too few of its frames since it became the focus: no values yet
+    {
+        const SceneMasking& m = rig.link->scene ().masking;
+        CHECK (m.slot == static_cast<uint32_t> (a.slot));
+        CHECK (m.flags == 0u);
+    }
+    rig.play (2.25);
+    const SceneMasking ma = rig.link->scene ().masking;
+    REQUIRE (ma.flags == static_cast<uint32_t> (kMaskingReady));
+    CHECK (ma.slot == static_cast<uint32_t> (a.slot));
+    // the tone stands over the noise's threshold in its octave and has nothing in most others
+    CHECK (ma.marginDb[5] > 0.0f);
+    CHECK (ma.marginDb[5] < 40.0f);
+    CHECK (ma.marginDb[0] == kSceneNoMargin);
+    CHECK (ma.marginDb[9] == kSceneNoMargin);
+    CHECK (ma.heardOutDb != kSceneNoMargin);
+    // the noise covers it, and nothing else is there to
+    CHECK (ma.coverSlot[0] == static_cast<uint32_t> (b.slot));
+    CHECK (ma.coverShare[0] > 0.85f);
+    CHECK (ma.coverShare[0] <= 1.0f);
+    CHECK (ma.coverSlot[1] == kSceneNoSlot);
+
+    // the noise within the tone: over its threshold everywhere it has something, least so where
+    // the tone is
+    rig.link->headerMut ().focus.store (static_cast<uint32_t> (b.slot) + 1);
+    rig.play (1.5);
+    const SceneMasking mb = rig.link->scene ().masking;
+    REQUIRE (mb.flags == static_cast<uint32_t> (kMaskingReady));
+    CHECK (mb.slot == static_cast<uint32_t> (b.slot));
+    CHECK (mb.marginDb[5] < mb.marginDb[7]);
+    CHECK (mb.marginDb[5] < mb.marginDb[3]);
+    CHECK (mb.coverSlot[0] == static_cast<uint32_t> (a.slot));
+
+    // the mix has no place in itself; and no focus again
+    rig.link->headerMut ().focus.store (1);
+    rig.play (0.25);
+    CHECK (rig.link->scene ().masking.slot == 0u);
+    CHECK (rig.link->scene ().masking.flags == static_cast<uint32_t> (kMaskingNoPlace));
+    rig.link->headerMut ().focus.store (0);
+    rig.play (0.25);
+    CHECK (rig.link->scene ().masking.slot == kSceneNoSlot);
+}
+
+TEST_CASE ("stage: heard out moves with the part's level against the same rest")
+{
+    // the same noise, the tone 6 dB lower: it is picked out 6 dB less readily
+    ScenePart loud {}, soft {};
+    const SceneMasking a = toneInNoise (0.05, 3.0, "heard-out-a", &loud), b = toneInNoise (0.025, 3.0, "heard-out-b", &soft);
+    REQUIRE (a.flags == static_cast<uint32_t> (kMaskingReady));
+    REQUIRE (b.flags == static_cast<uint32_t> (kMaskingReady));
+    CHECK (a.heardOutDb - b.heardOutDb == doctest::Approx (20.0 * std::log10 (2.0)).epsilon (0.05));
+    CHECK (a.marginDb[5] - b.marginDb[5] == doctest::Approx (20.0 * std::log10 (2.0)).epsilon (0.12));
+    // and where the model alone would say: the threshold of its partial loudness, here below the
+    // listeners' by the offset (kHeardOutListenerDb)
+    CHECK (a.heardOutDb < a.marginDb[5]);
+}
+
+TEST_CASE ("stage: what goes with the part does not cover it")
+{
+    // a noise, another microphone of it (the same noise, filtered: coherent with it), and an
+    // unrelated noise as loud, all into the mix
+    Rig rig ("masking-coherent");
+    const std::vector<float> na = Test::noise (91, 0.1, kLen), nb = Test::noise (92, 0.1, kLen);
+    std::vector<float> nc (static_cast<size_t> (kLen), 0.0f);
+    for (size_t i = 1; i < nc.size (); ++i)
+        nc[i] = 0.5f * (na[i] + na[i - 1]);
+    Voice& a = rig.add (na, na);
+    Voice& b = rig.add (nb, nb);
+    Voice& c = rig.add (nc, nc);
+    rig.stage ();
+    rig.link->headerMut ().focus.store (static_cast<uint32_t> (a.slot) + 1);
+    rig.play (3.0);
+    const SceneMasking m = rig.link->scene ().masking;
+    REQUIRE (m.flags == static_cast<uint32_t> (kMaskingReady));
+    CHECK (m.coverSlot[0] == static_cast<uint32_t> (b.slot));
+    CHECK (m.coverShare[0] > 0.8f);
+    for (int i = 0; i < kSceneCovers; ++i)
+        CHECK (m.coverSlot[i] != static_cast<uint32_t> (c.slot));
+}
+
+TEST_CASE ("stage: what goes with the part is heard with it")
+{
+    // a noise with another microphone of it, against an unrelated noise; and the two microphones
+    // summed into one part: the same sound in the mix, so the same heard out
+    const std::vector<float> na = Test::noise (91, 0.1, kLen), nb = Test::noise (92, 0.15, kLen);
+    std::vector<float> nc (static_cast<size_t> (kLen), 0.0f), sum (static_cast<size_t> (kLen), 0.0f);
+    for (size_t i = 1; i < nc.size (); ++i)
+    {
+        nc[i] = 0.5f * (na[i] + na[i - 1]);
+        sum[i] = na[i] + nc[i];
+    }
+    float apart = 0.0f, together = 0.0f;
+    {
+        Rig rig ("with-apart");
+        Voice& a = rig.add (na, na);
+        rig.add (nb, nb);
+        rig.add (nc, nc);
+        rig.stage ();
+        rig.link->headerMut ().focus.store (static_cast<uint32_t> (a.slot) + 1);
+        rig.play (3.0);
+        REQUIRE (rig.link->scene ().masking.flags == static_cast<uint32_t> (kMaskingReady));
+        apart = rig.link->scene ().masking.heardOutDb;
+    }
+    {
+        Rig rig ("with-together");
+        Voice& d = rig.add (sum, sum);
+        rig.add (nb, nb);
+        rig.stage ();
+        rig.link->headerMut ().focus.store (static_cast<uint32_t> (d.slot) + 1);
+        rig.play (3.0);
+        REQUIRE (rig.link->scene ().masking.flags == static_cast<uint32_t> (kMaskingReady));
+        together = rig.link->scene ().masking.heardOutDb;
+    }
+    CHECK (apart == doctest::Approx (together).scale (1.0).epsilon (1.0));
+}
+
+TEST_CASE ("stage: a part that sounds in bursts is masked at its bursts")
+{
+    // in the same steady noise: a steady part, and the same power in bursts, 50 ms in every 400 ms
+    auto heardOut = [] (bool bursts, const char* name) {
+        Rig rig (name);
+        std::vector<float> x = Test::noise (101, 0.05, kLen);
+        if (bursts)
+            for (size_t i = 0; i < x.size (); ++i)
+                x[i] = i % 19200 < 2400 ? x[i] * std::sqrt (8.0f) : 0.0f;
+        const std::vector<float> rest = Test::noise (102, 0.2, kLen);
+        Voice& a = rig.add (x, x);
+        rig.add (rest, rest);
+        rig.stage ();
+        rig.link->headerMut ().focus.store (static_cast<uint32_t> (a.slot) + 1);
+        rig.play (9.0);
+        const SceneMasking m = rig.link->scene ().masking;
+        REQUIRE (m.flags == static_cast<uint32_t> (kMaskingReady));
+        return m.heardOutDb;
+    };
+    const float steady = heardOut (false, "bursts-steady"), bursts = heardOut (true, "bursts-bursts");
+    CAPTURE (steady);
+    CAPTURE (bursts);
+    // its bursts stand 9 dB over its mean; frames that take a burst's edge take less
+    CHECK (bursts > steady + 5.0f);
+    CHECK (bursts < steady + 10.0f);
+}
+
+TEST_CASE ("stage: a part partly the same sound is named so among the covers")
+{
+    // a noise; an unrelated one as loud; and one that is mostly the first (as another microphone
+    // of the same instrument with a sound of its own): it covers only with what is its own
+    Rig rig ("masking-partly");
+    const std::vector<float> na = Test::noise (111, 0.1, kLen), nb = Test::noise (112, 0.1, kLen), nn = Test::noise (113, 0.1, kLen);
+    std::vector<float> nc (static_cast<size_t> (kLen));
+    for (size_t i = 0; i < nc.size (); ++i)
+        nc[i] = 0.8f * na[i] + 0.6f * nn[i];
+    Voice& a = rig.add (na, na);
+    Voice& b = rig.add (nb, nb);
+    Voice& c = rig.add (nc, nc);
+    rig.stage ();
+    rig.link->headerMut ().focus.store (static_cast<uint32_t> (a.slot) + 1);
+    rig.play (3.0);
+    const SceneMasking m = rig.link->scene ().masking;
+    REQUIRE (m.flags == static_cast<uint32_t> (kMaskingReady));
+    REQUIRE (m.coverSlot[0] == static_cast<uint32_t> (b.slot));
+    REQUIRE (m.coverSlot[1] == static_cast<uint32_t> (c.slot));
+    CHECK ((m.coverWith & 1u) == 0u);
+    CHECK ((m.coverWith & 2u) != 0u);
+    // its own sound is 0.36 of its power: against b's, about a quarter of what covers a
+    CHECK (m.coverShare[1] / (m.coverShare[0] + m.coverShare[1]) == doctest::Approx (0.36 / 1.36).epsilon (0.25));
 }

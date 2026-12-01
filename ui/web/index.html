@@ -148,6 +148,9 @@
           background: var(--panel-solid); border-left: 1px solid var(--rule); }
   #detail { flex: none; max-height: 60%; overflow-y: auto; padding: 12px 14px; border-bottom: 1px solid var(--rule); }
   #list { flex: 1; overflow: auto; font-size: 12px; }
+  /* beside the list the details keep one height, whatever part they show: were it to change as the
+     mouse moves over the rows, the list would move under the mouse and put another row there */
+  body.withlist #detail { height: min(60%, 600px); }
   body:not(.withlist) #side { top: auto; left: 12px; right: auto; bottom: 12px; width: min(340px, calc(100% - 24px)); background: none; border: none; }
   body:not(.withlist) #list { display: none; }
   body:not(.withlist) #detail { background: var(--panel); border: 1px solid var(--rule); border-radius: 10px; box-shadow: var(--shadow); }
@@ -165,6 +168,17 @@
   .facts dd { margin: 1px 0 0; font-size: 14px; }
   .facts dd small { font-size: 11px; color: var(--ink-3); }
   .note { font-size: 12px; color: var(--ink-2); line-height: 1.45; margin-top: 4px; }
+  /* Hearing's octave strip: per band its loudness in the part's colour; with what covers it, faint
+     within 3 dB of the threshold the rest of the mix sets and grey under it, the margin beneath */
+  .oct { display: grid; grid-template-columns: repeat(10, 1fr); gap: 3px; margin: 8px 0 4px; }
+  .oc { display: flex; flex-direction: column; min-width: 0; }
+  .ob { position: relative; height: 38px; background: var(--raise); border-radius: 3px; overflow: hidden; }
+  .ob i { position: absolute; left: 0; right: 0; bottom: 0; display: block; }
+  .ob .oh.edge { opacity: 0.45; }
+  .ob .oh.under { background: var(--ink-3) !important; opacity: 0.55; }
+  .oc span { font-size: 10px; color: var(--ink-3); text-align: center; margin-top: 2px; }
+  .oc .mg { margin-top: 0; min-height: 13px; font-variant-numeric: tabular-nums; color: var(--ink-2); }
+  .oc .mg.under { color: var(--warn); }
   .why { font-size: 12px; color: var(--warn); line-height: 1.45; margin-top: 4px; }
   .dbg { font-size: 11px; color: var(--ink-3); margin-top: 6px; }
   #dbus { margin-top: 10px; padding: 9px 10px; border-radius: 8px; font-size: 12px; line-height: 1.45;
@@ -227,12 +241,16 @@
         title="How much of the mix the parts with a Node explain, weighted by level. Low when some tracks have no Node, or when a compressor, limiter or tape effect comes after the Stage."></span>
   <span id="mix" class="muted"></span>
   <span class="grow"></span>
+  <span class="seg" role="group" aria-label="Height">
+    <button id="hsignal" title="Height by the signal: each part's spectral centre, where its power sits in frequency">Signal</button>
+    <button id="hhearing" aria-pressed="true" title="Height by hearing: where the ear hears each part, the centre of its loudness at its level in the mix, after the ear's sensitivity to each frequency">Hearing</button>
+  </span>
   <span class="seg" role="group" aria-label="View">
     <button id="v3d" aria-pressed="true" title="Seen from behind and above the listener">3D</button>
     <button id="vtop" title="Seen from above: left to right and near to far">Top</button>
     <button id="vfront" title="Seen from behind the listener: left to right and low to high">Front</button>
   </span>
-  <button id="setbtn" class="tool" aria-expanded="false" title="Response, Hide under and Theme">
+  <button id="setbtn" class="tool" aria-expanded="false" title="Response, Listening, Hide under and Theme">
     <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4.5h12M2 11.5h12"/><circle cx="5.5" cy="4.5" r="1.8" fill="var(--raise)"/><circle cx="10.5" cy="11.5" r="1.8" fill="var(--raise)"/></svg>Settings</button>
   <button id="listbtn" class="tool" aria-pressed="true" title="The panel on the right: the selected part and the list of parts">
     <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="11" rx="2"/><path d="M10 2.5v11"/></svg>List</button>
@@ -247,6 +265,13 @@
       <button id="rslow" title="Left, right and width over the last 1 s; height and level over 2 s">Slow</button>
     </span></div>
   <p class="shint">How fast the parts follow the music. Fast follows each note and phrase; Slow holds the parts steadier.</p>
+  <div class="srow"><span class="slbl">Listening</span>
+    <span class="seg" role="group" aria-label="Listening level">
+      <button id="lquiet" title="Pink noise at -20 dBFS in one channel heard at 73 dB SPL from its speaker">Quiet</button>
+      <button id="lnormal" aria-pressed="true" title="Pink noise at -20 dBFS in one channel heard at 83 dB SPL from its speaker, the usual studio level">Normal</button>
+      <button id="lloud" title="Pink noise at -20 dBFS in one channel heard at 93 dB SPL from its speaker">Loud</button>
+    </span></div>
+  <p class="shint">How loud you listen, for the Hearing heights: the ear hears lows and highs more as the level rises. Normal is the usual studio level, pink noise at -20 dBFS heard at 83 dB SPL from each speaker; Quiet is 10 dB under it, Loud 10 dB over.</p>
   <div class="srow"><label class="slbl" for="floor">Hide under</label>
     <input id="floor" type="range" min="20" max="60" step="5" value="40"><span id="floorv">40 dB</span></div>
   <p class="shint">Parts this far under the loudest part are not drawn, so noise floors and bleed stay off the stage. <span id="floorn"></span></p>
@@ -269,7 +294,7 @@
     <li><svg viewBox="0 0 26 16" aria-hidden="true"><circle cx="13" cy="8" r="6" fill="none" style="stroke: var(--key-c)" stroke-width="1.5" stroke-dasharray="2.5 2"/></svg>
       Outline: a bus or a return.</li>
     <li><svg viewBox="0 0 26 16" aria-hidden="true"><path d="M1 8h24" style="stroke: var(--accent)" stroke-width="1.5"/><circle cx="13" cy="8" r="3" style="fill: var(--accent)"/></svg>
-      Height: spectral centre. Your ears are at 3 kHz.</li>
+      <span id="keyheight">Height: where you hear it. Your ears are at 3 kHz.</span></li>
   </ul>
 </details>
 <aside id="side">
@@ -281,7 +306,7 @@
         <th class="nm" title="The part (its Node), in its colour on the stage">Part</th>
         <th title="Left or right: how far towards a speaker. 100 % is at the speaker; more is beyond it">L/R</th>
         <th title="Level in the mix: the part against the whole mix, in dB (louder is nearer). The bar runs from -40 dB to 0 dB">Level</th>
-        <th title="Spectral centre: where its sound sits in frequency, and so how high it is drawn">Centre</th>
+        <th id="thcentre" title="Heard centre: where the ear hears it, the centre of its loudness at its level in the mix, and so how high it is drawn">Centre</th>
         <th title="How wide: 0 % one point, 100 % from speaker to speaker">Width</th>
       </tr></thead>
       <tbody id="listbody"></tbody>
@@ -294,14 +319,15 @@
   <p>MixDome draws where each part of your mix sits while it plays. Every track with a MixDome Node is a shape on the stage:</p>
   <ul>
     <li><b>Left or right</b>: where you hear it. The speakers stand at 30° on each side.</li>
-    <li><b>Low or high</b>: its spectral centre, from 40 Hz at the floor to 12 kHz at the top. Your ears and the speakers' tweeters are at 3 kHz, where hearing is most sensitive, so a part drawn above your ears has its centre above 3 kHz.</li>
+    <li><b>Low or high</b>: from 20 Hz at the floor to 20 kHz at the top, by the switch in the top bar. <b>Hearing</b>, the first choice: where your ear hears the part, the centre of its loudness at its level in the mix, after the ear's sensitivity to each frequency and how a sound spreads inside the ear. <b>Signal</b>: its spectral centre, the middle of its power by frequency. Your ears and the speakers' tweeters are at 3 kHz, where hearing is most sensitive.</li>
     <li><b>Near and big</b>: its level against the whole mix. The rings on the floor mark 0, −10, −20 and −30 dB. Quieter parts are also drawn fainter.</li>
     <li><b>Stretched sideways</b>: wide, when its left and right have little in common.</li>
   </ul>
   <p>Each part is shown where the mix puts it: after its fader, pan and width and the buses it goes through. MixDome works this out by comparing the parts with the mix, without reading the host's routing. For about the first second it shows a part as it sounds on its own track and marks it "own". The figure in the top bar says how much of the mix the parts explain.</p>
   <p>Put a Node last on every track you want on the stage, and the Stage first on the master, before any compressor, limiter or tape effect: processing after the Stage breaks the comparison. A Node on a bus or a group track should be marked as a bus (click it, then Bus), or the parts that go through it read far too quiet. When MixDome finds a part that other parts explain, it asks whether it is a bus.</p>
+  <p>Hearing follows the loudness model of Moore and Glasberg, the one behind ISO 532-2. The height is where the part's own sound sits; what the rest of the mix covers does not move it. Click a part, or point at one, for its loudness in sones (the unit of loudness: 2 sones sound twice as loud as 1), its loudness by octave, and what covers it: by octave, how far it stands over or under the threshold the rest of the mix sets (masking by Moore, Glasberg and Baer), grey where it is under; whether it is heard out; and which parts cover it most. Heard out compares its level with where the average listener stops picking an instrument out of a mix, from a test of 656 listeners (Hake and others 2023): 0 dB is that point, and people differ from it by several dB either way. What goes with the part in the mix, such as its other microphones, its doubles and the buses it goes through, is heard with it, never as covering it; each moment counts as much as the part is loud in it, so a drum is judged at its hits. Until a part is estimated its height and loudness are as on its own track. In Hearing, the part selected or under the mouse also shows a thin upright bar over the middle half of its loudness.</p>
   <p>Click a part, on the stage or in the list, for its numbers and to rename it, colour it, mark it as a part, a bus or a return, or hide it. A double-click on a name in the list also renames it. These settings are saved with the project, in each part's Node; the host's undo does not undo them.</p>
-  <p>Under Settings, Response sets how fast the parts follow the music. Normal uses the last half second for left, right and width, and the last second for height and level; Fast halves these times and Slow doubles them. Hide under leaves out parts that are far under the loudest one, such as noise floors and bleed. Theme chooses dark or light colours, or follows Windows. These settings, the panel and the key are kept on this computer, not in the project.</p>
+  <p>Under Settings, Response sets how fast the parts follow the music. Normal uses the last half second for left, right and width, and the last second for height and level; Fast halves these times and Slow doubles them. Listening sets how loud you listen, which changes what Hearing hears. Hide under leaves out parts that are far under the loudest one, such as noise floors and bleed. Theme chooses dark or light colours, or follows Windows. These settings, the panel and the key are kept on this computer, not in the project.</p>
   <p>MixDome never changes the audio or the mix, and sends nothing over the network.</p>
   <p class="fine">Copyright (C) 2026 VerkCoding. Licensed under the GNU Affero General Public License v3.0 only, with no warranty, and with an additional permission for Microsoft's WebView2 loader (see the README). Source: github.com/VerkCoding/MixDome.</p>
   <p class="fine">Includes three.js r170 (MIT licence, Copyright © 2010-2024 three.js authors), and in the plug-in choc (ISC licence, Tracktion Corporation) with Microsoft's WebView2 loader (Microsoft's own licence).</p>

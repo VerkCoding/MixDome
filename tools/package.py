@@ -18,7 +18,7 @@ and checks them: every file in the zip; the bundle in it the one just built, byt
 version the same in CMakeLists.txt, the module's moduleinfo.json, the installer's own version and
 its file name. What the installer puts where is checked by installing it.
 
-The version comes from CMakeLists.txt (0.0.1.0 is written 0.0.1). Inno Setup's compiler from
+The version comes from CMakeLists.txt (0.0.2.0 is written 0.0.2). Inno Setup's compiler from
 --iscc, else MIXDOME_ISCC, else ../InnoSetup7/ISCC.exe beside this repository.
 """
 from __future__ import annotations

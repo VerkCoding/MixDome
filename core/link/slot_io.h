@@ -177,6 +177,7 @@ inline void writeScene (Scene& shared, const Scene& local, uint32_t writtenMicro
     shared.writtenMicros = writtenMicros;
     shared.solves = local.solves;
     shared.response = local.response;
+    shared.masking = local.masking;
     std::memcpy (shared.part, local.part, sizeof (ScenePart) * shared.parts);
     shared.seq.store (seq + 2, std::memory_order_release);
 }
@@ -196,6 +197,7 @@ inline bool readScene (const Scene& shared, Scene& out, int tries = 200) noexcep
         out.writtenMicros = shared.writtenMicros;
         out.solves = shared.solves;
         out.response = shared.response;
+        out.masking = shared.masking;
         out.parts = shared.parts < kSlotCount ? shared.parts : kSlotCount;
         std::memcpy (out.part, shared.part, sizeof (ScenePart) * out.parts);
         std::atomic_thread_fence (std::memory_order_acquire);

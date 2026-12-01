@@ -5,7 +5,8 @@
 // (tests/stage_map_test.mjs). Adapted from ReaperForVisual's web/stage_map.js, by the same author; the
 // axes are MixDome's (DESIGN.md section 2):
 //   X      the azimuth in degrees (+ is right), the speakers at ±30°;
-//   Y      height from the spectral centroid on a log scale, 40 Hz to 12 kHz;
+//   Y      height on a log scale of frequency, 20 Hz to 20 kHz (the range of hearing): the
+//          spectral centroid (Signal) or the centre of the part's loudness as heard (Hearing);
 //   Z      the level in the mix (called so, not depth): the part's K-weighted level against
 //          the mix's, drawn as nearness: nearer and bigger when louder, over 30 dB;
 //   width  half the breadth along the arc, 30° × (1 − left/right correlation): one point at 0 %,
@@ -14,13 +15,15 @@
 // sortLevel (MixDome's) gives the list of parts beside the stage its order.
 // Units: the floor's radius runs to 6.4, the speakers stand 3.0 out; y is up, -z is ahead.
 
-export const Y_LO = 40, Y_HI = 12000, HEIGHT = 3.4, BASE = 0.15;
+export const Y_LO = 20, Y_HI = 20000, HEIGHT = 3.4, BASE = 0.15;
 export const NEAR = 2.0, DEPTH = 3.6, SPAN_DB = 30;
 export const SPEAKER_DEG = 30, FLOOR_DEG = 40, FLOOR_R = 6.4, SPEAKER_DIST = 3.0;
 
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 
-// Height of a centroid in Hz (clamped to 40 Hz .. 12 kHz).
+// Height of a centre in Hz (clamped to 20 Hz .. 20 kHz).
+// The wall's scale: lines on the 1, 2, 5 series, as on an equaliser.
+export const SCALE_HZ = [20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000];
 export function yOf(hz) {
   const t = (Math.log2(hz) - Math.log2(Y_LO)) / (Math.log2(Y_HI) - Math.log2(Y_LO));
   return clamp(t, 0, 1) * HEIGHT + BASE;
@@ -76,6 +79,11 @@ export function mixFit(list) {
   }
   return den > 0 ? num / den : null;
 }
+
+// How an octave band of a part stands against what the rest of the mix covers (its margin over
+// the masked threshold, dB): "over" from 3 dB up, "edge" within 3 dB of it, "under" below.
+export const EDGE_DB = 3;
+export function coverState(marginDb) { return marginDb >= EDGE_DB ? "over" : marginDb > -EDGE_DB ? "edge" : "under"; }
 
 // Breadth along the arc at that distance, at least the sphere's own radius.
 export function acrossOf(widthDegrees, dist, radius) { return Math.max(radius, dist * Math.sin(widthDegrees * Math.PI / 180)); }

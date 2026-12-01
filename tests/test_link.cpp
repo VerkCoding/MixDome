@@ -53,7 +53,7 @@ TEST_CASE ("link: the layout")
     CHECK (kSceneBytes >= sizeof (Scene));
     CHECK (kViewerBytes >= sizeof (Viewer));
     CHECK (kViewerAt % kLinkPage == 0);
-    CHECK (Link::nameFor (1234) == "Local\\MixDome-6-1234");
+    CHECK (Link::nameFor (1234) == "Local\\MixDome-7-1234");
 
     const std::shared_ptr<Link> link = testLink ("layout");
     CHECK (link->header ().magic.load () == kLinkMagic);
