@@ -1,0 +1,93 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 VerkCoding
+//
+// Where a part stands on the stage, as numbers only, so it can be tested without a browser
+// (tests/stage_map_test.mjs). Adapted from ReaperForVisual's web/stage_map.js, by the same author; the
+// axes are MixDome's (DESIGN.md section 2):
+//   X      the azimuth in degrees (+ is right), the speakers at ±30°;
+//   Y      height from the spectral centroid on a log scale, 40 Hz to 12 kHz;
+//   Z      the level in the mix (called so, not depth): the part's K-weighted level against
+//          the mix's, drawn as nearness: nearer and bigger when louder, over 30 dB;
+//   width  half the breadth along the arc, 30° × (1 − left/right correlation): one point at 0 %,
+//          speaker to speaker at 100 %, past the speakers when out of phase (up to ±60°). The
+//          scene gives width as (1 − correlation) × 100 %; corrOfWidth turns it back.
+// sortLevel (MixDome's) gives the list of parts beside the stage its order.
+// Units: the floor's radius runs to 6.4, the speakers stand 3.0 out; y is up, -z is ahead.
+
+export const Y_LO = 40, Y_HI = 12000, HEIGHT = 3.4, BASE = 0.15;
+export const NEAR = 2.0, DEPTH = 3.6, SPAN_DB = 30;
+export const SPEAKER_DEG = 30, FLOOR_DEG = 40, FLOOR_R = 6.4, SPEAKER_DIST = 3.0;
+
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+
+// Height of a centroid in Hz (clamped to 40 Hz .. 12 kHz).
+export function yOf(hz) {
+  const t = (Math.log2(hz) - Math.log2(Y_LO)) / (Math.log2(Y_HI) - Math.log2(Y_LO));
+  return clamp(t, 0, 1) * HEIGHT + BASE;
+}
+
+// Ear level: the listener's ears and the speakers' tweeters stand at 3 kHz on the height scale,
+// near the ear canal's resonance, where hearing is most sensitive. A part drawn above the ears
+// has its spectral centre above 3 kHz.
+export const EAR_HZ = 3000;
+export const EAR_Y = yOf(EAR_HZ);
+
+// Level relative to the whole mix (dB) -> distance from the listener, and the sphere's radius.
+export function distOf(rel) { return NEAR + clamp(-rel / SPAN_DB, 0, 1) * DEPTH; }
+export function radOf(rel) { return 0.07 + Math.max(0, 1 + rel / SPAN_DB) * 0.24; }
+
+// The scene's width (per cent, (1 - correlation) x 100) -> the correlation.
+export function corrOfWidth(pct) { return pct === null || pct === undefined ? null : 1 - pct / 100; }
+
+// Correlation (-1 .. 1, or null) -> half the breadth along the arc, in degrees, and as a per cent.
+export function widthDeg(corr) { return corr === null || corr === undefined ? 0 : SPEAKER_DEG * clamp(1 - corr, 0, 2); }
+export function widthPct(corr) { return corr === null || corr === undefined ? null : Math.round(100 * (1 - corr)); }
+
+// A floor position: azimuth (deg), distance, height -> { x, y, z }.
+export function posOf(az, dist, y) {
+  const a = az * Math.PI / 180;
+  return { x: dist * Math.sin(a), y, z: -dist * Math.cos(a) };
+}
+
+// The level a part is drawn by: its heard Z against the master's own (the whole mix). Without a
+// master level (the master is silent), against the loudest part instead.
+export function relOf(z, mixZ, loudestZ) {
+  const ref = mixZ !== null && mixZ !== undefined ? mixZ : loudestZ;
+  return ref === null || ref === undefined ? 0 : z - ref;
+}
+
+// Kept off the stage: a part more than `threshold` dB under the loudest part shown (noise floors,
+// dither, bleed). A test session showed -86 dB of dither while stopped; the reference hid 34 dB down.
+export function belowFloor(rel, loudestRel, threshold) { return rel < loudestRel - threshold; }
+
+// How strongly a part is drawn, 0.3 to 1: full for the loudest part shown, fainter below it,
+// down to 0.3 from 21 dB under it, so a quiet part, however wide, draws the eye less than a loud one.
+export function weightOf(rel, loudestRel) { return clamp(1 - (loudestRel - rel) / 30, 0.3, 1); }
+
+// How much of the mix the parts explain, over the whole mix: each part's fit (the share of the
+// mix the parts explain where that part sounds) weighted by the part's power in the mix.
+// list: [{ rel (dB against the mix), fit (0 .. 1) }]; null when no part has a fit.
+export function mixFit(list) {
+  let num = 0, den = 0;
+  for (const { rel, fit } of list) {
+    if (typeof fit !== "number" || !(fit >= 0) || !Number.isFinite(rel)) continue;
+    const w = Math.pow(10, rel / 10);
+    num += w * fit; den += w;
+  }
+  return den > 0 ? num / den : null;
+}
+
+// Breadth along the arc at that distance, at least the sphere's own radius.
+export function acrossOf(widthDegrees, dist, radius) { return Math.max(radius, dist * Math.sin(widthDegrees * Math.PI / 180)); }
+
+// The list's order: a part's sort level follows its level
+// in the mix only when that moves more than `give` dB away from it. Parts close in level keep
+// their places, and with the list sorted by these levels no row stands under one more than
+// 2 x give dB louder.
+export function sortLevel(prev, rel, give) {
+  return prev === null || prev === undefined || Math.abs(rel - prev) > give ? rel : prev;
+}
+
+// Easing towards a target over about tau seconds (frames come ten times a second; the screen
+// draws at its own rate, so nothing jumps).
+export function ease(cur, target, dt, tau = 0.12) { return cur + (target - cur) * (1 - Math.exp(-dt / tau)); }

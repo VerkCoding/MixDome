@@ -1,0 +1,31 @@
+build/
+dist/
+out/
+.vs/
+.vscode/
+.idea/
+__pycache__/
+*.pyc
+*.user
+
+# doctest: only the single header and its licence belong to the repository
+external/doctest/*
+!external/doctest/LICENSE.txt
+!external/doctest/doctest/
+external/doctest/doctest/*
+!external/doctest/doctest/doctest.h
+
+# Local working notes, not part of the project
+/steps/
+/PLAN.md
+/RESEARCH.md
+
+# Tests and scripts that need this computer's own setup (a REAPER with a script bridge,
+# multitrack recordings that may not be shared, on-screen helpers)
+/tools/reaper/
+/tools/estimator/
+/tools/host_test.py
+/tools/bridge_shim.py
+/tools/scene_watch.py
+/tools/key_probe.ps1
+/tools/focus_probe.ps1
