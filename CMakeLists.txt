@@ -15,6 +15,9 @@ cmake_minimum_required(VERSION 3.25.0)
 
 option(MIXDOME_BUILD_PLUGIN "Build the VST3 plug-in (needs the VST3 SDK)" ON)
 option(MIXDOME_BUILD_TESTS "Build the core's tests, benchmark and tools" ON)
+# Every read and write checked (out of bounds, after free) at about twice the time. With MSVC,
+# build RelWithDebInfo or Release: Debug's /RTC checks do not go with it.
+option(MIXDOME_SANITIZE "Build with AddressSanitizer" OFF)
 
 if(MIXDOME_BUILD_PLUGIN)
     set(MIXDOME_VST3SDK "${CMAKE_CURRENT_SOURCE_DIR}/../VST_SDK/vst3sdk" CACHE PATH "Steinberg VST3 SDK 3.8.1")
@@ -36,6 +39,16 @@ project(MixDome
     VERSION 0.0.2.0
     DESCRIPTION "MixDome: the stage of a mix, read and drawn in 3D"
 )
+
+if(MIXDOME_SANITIZE)
+    if(MSVC)
+        add_compile_options(/fsanitize=address /Zi)
+        add_link_options(/INCREMENTAL:NO /DEBUG)
+    else()
+        add_compile_options(-fsanitize=address -fno-omit-frame-pointer)
+        add_link_options(-fsanitize=address)
+    endif()
+endif()
 
 # MixDome's own code outside the plug-in's adapter: the highest common warning level, and
 # floating point as written (the SDK's CMake builds its targets with /fp:fast; the measuring

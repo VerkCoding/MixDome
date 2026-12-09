@@ -67,18 +67,9 @@ export function belowFloor(rel, loudestRel, threshold) { return rel < loudestRel
 // down to 0.3 from 21 dB under it, so a quiet part, however wide, draws the eye less than a loud one.
 export function weightOf(rel, loudestRel) { return clamp(1 - (loudestRel - rel) / 30, 0.3, 1); }
 
-// How much of the mix the parts explain, over the whole mix: each part's fit (the share of the
-// mix the parts explain where that part sounds) weighted by the part's power in the mix.
-// list: [{ rel (dB against the mix), fit (0 .. 1) }]; null when no part has a fit.
-export function mixFit(list) {
-  let num = 0, den = 0;
-  for (const { rel, fit } of list) {
-    if (typeof fit !== "number" || !(fit >= 0) || !Number.isFinite(rel)) continue;
-    const w = Math.pow(10, rel / 10);
-    num += w * fit; den += w;
-  }
-  return den > 0 ? num / den : null;
-}
+// How much of the mix the Nodes explain, from the scene's share of the mix no Node explains (x,
+// 0 to 1, -1 before the estimate's first solve): null when there is none yet.
+export function explainedOf(x) { return typeof x === "number" && x >= 0 ? clamp(1 - x, 0, 1) : null; }
 
 // How an octave band of a part stands against what the rest of the mix covers (its margin over
 // the masked threshold, dB): "over" from 3 dB up, "edge" within 3 dB of it, "under" below.
@@ -94,6 +85,59 @@ export function acrossOf(widthDegrees, dist, radius) { return Math.max(radius, d
 // 2 x give dB louder.
 export function sortLevel(prev, rel, give) {
   return prev === null || prev === undefined || Math.abs(rel - prev) > give ? rel : prev;
+}
+
+// How sure a part is, and where the figures are measured (the analysis's words: layout.h's
+// SceneWhy and the detector's cause, core/stage/detector.h).
+export const WHY_MEASURING = 1, WHY_CONFIDENCE = 2, WHY_DETECTOR = 4, WHY_QUIET = 8, WHY_UNEXPLAINED = 16;
+export const CAUSE_QUIET = 0, CAUSE_PROCESSING = 1, CAUSE_NO_NODE = 2;
+
+// Why a part is drawn faint, most telling first: the detector by its cause ("processing" after the
+// Nodes, "nonode" for sound from no Node, "unfollowed" when it gives none), "measuring", "shared"
+// (another part sounds nearly the same), "unexplained" (the Nodes explain too little of the mix
+// where it sounds), "quiet" (much of it under the rest of the mix).
+export function reasonsOf(why, cause) {
+  const r = [];
+  if (why & WHY_DETECTOR) r.push(cause === CAUSE_PROCESSING ? "processing" : cause === CAUSE_NO_NODE ? "nonode" : "unfollowed");
+  if (why & WHY_MEASURING) r.push("measuring");
+  if (why & WHY_CONFIDENCE) r.push("shared");
+  if (why & WHY_UNEXPLAINED) r.push("unexplained");
+  if (why & WHY_QUIET) r.push("quiet");
+  return r;
+}
+
+// Where the figures are measured, as the top bar names it: "unfollowed" while the detector finds
+// processing after the Nodes the Stage cannot follow; "after" with a Node after the master's
+// processing in use (the tap, its slot >= 0); else "before" (the Stage's own mix).
+export function pointOf(tapSlot, cause) {
+  if (cause === CAUSE_PROCESSING) return "unfollowed";
+  return tapOf(tapSlot) ? "after" : "before";
+}
+// A part's values are measured through the tap whenever it is in use, the detector on or not:
+// "after" or "before".
+export const partPointOf = (tapSlot) => (tapOf(tapSlot) ? "after" : "before");
+const tapOf = (tapSlot) => typeof tapSlot === "number" && tapSlot >= 0;
+
+// The analysis's bands (core/stage/records.h, kBandEdgesHz) and the centres of Hearing's octave
+// bands, 31.5 Hz to 16 kHz.
+export const BAND_EDGES_HZ = [20, 80, 160, 320, 640, 1280, 2560, 5120, 20000];
+export const OCTAVE_CENTRES_HZ = [31.5, 63, 125, 250, 500, 1000, 2000, 4000, 8000, 16000];
+// The analysis band a frequency falls in (clamped to the first and the last).
+export function bandOfHz(hz) {
+  const last = BAND_EDGES_HZ.length - 2;
+  for (let b = 0; b < last; b++) if (hz < BAND_EDGES_HZ[b + 1]) return b;
+  return last;
+}
+// Whether a part's level is sure in Hearing's octave band i: bit b of its sure bands, b the
+// analysis band the octave's centre falls in.
+export function octaveSure(sureBands, i) { return ((sureBands >>> bandOfHz(OCTAVE_CENTRES_HZ[i])) & 1) === 1; }
+
+// The bands where the master's processing adds at least `least` of the sound after it (the share
+// its transfer leaves): [low Hz, high Hz, share].
+export function addedBands(ab, least = 0.01) {
+  const out = [];
+  (ab || []).forEach((v, b) => { if (typeof v === "number" && v >= least && b < BAND_EDGES_HZ.length - 1) out.push([BAND_EDGES_HZ[b], BAND_EDGES_HZ[b + 1], v]); });
+  return out;
 }
 
 // Easing towards a target over about tau seconds (frames come ten times a second; the screen

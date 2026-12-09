@@ -10,14 +10,17 @@
 #include "core/link/labels.h"
 #include "core/link/link.h"
 #include "core/link/os.h"
+#include "core/link/record_check.h"
 #include "core/link/scene_time.h"
 #include "core/link/slot_io.h"
 #include "test_support.h"
 
 #include <chrono>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 using namespace MixDome;
@@ -53,7 +56,7 @@ TEST_CASE ("link: the layout")
     CHECK (kSceneBytes >= sizeof (Scene));
     CHECK (kViewerBytes >= sizeof (Viewer));
     CHECK (kViewerAt % kLinkPage == 0);
-    CHECK (Link::nameFor (1234) == "Local\\MixDome-7-1234");
+    CHECK (Link::nameFor (1234) == "Local\\MixDome-9-1234");
 
     const std::shared_ptr<Link> link = testLink ("layout");
     CHECK (link->header ().magic.load () == kLinkMagic);
@@ -373,6 +376,15 @@ TEST_CASE ("link: the scene, written and read behind its sequence number")
     local->stepMicros = 120.5;
     local->stepMicrosMean = 110.0;
     local->parts = 3;
+    local->tapSlot = 5;
+    local->detector = 2;
+    local->evidence = 0.25f;
+    local->added = 0.125f;
+    for (int b = 0; b < kBands; ++b)
+    {
+        local->addedBand[b] = 0.01f * static_cast<float> (b);
+        local->movement[b] = 0.5f * static_cast<float> (b);
+    }
     for (uint32_t i = 0; i < 3; ++i)
     {
         local->part[i] = ScenePart {};
@@ -391,6 +403,12 @@ TEST_CASE ("link: the scene, written and read behind its sequence number")
     CHECK (out->writtenMicros == t0);
     CHECK (out->part[2].slot == 2);
     CHECK (out->part[2].z == -6.0f);
+    CHECK (out->tapSlot == 5u);
+    CHECK (out->detector == 2u);
+    CHECK (out->evidence == 0.25f);
+    CHECK (out->added == 0.125f);
+    CHECK (out->addedBand[kBands - 1] == 0.01f * static_cast<float> (kBands - 1));
+    CHECK (out->movement[kBands - 1] == 0.5f * static_cast<float> (kBands - 1));
 
     // being written (the sequence number odd): never read
     link->scene ().seq.store (3);
@@ -534,5 +552,81 @@ TEST_CASE ("os: a sleep to a moment ends after it, and at once for a moment gone
         const auto moment = Clock::now () + std::chrono::milliseconds (7);
         sleeper.until (moment);
         CHECK (Clock::now () >= moment);
+    }
+}
+
+TEST_CASE ("os: a thread lowers its own priority")
+{
+    bool lowered = false;
+    std::thread t ([&] { lowered = Os::lowerThisThread (); });
+    t.join ();
+#if defined(_WIN32)
+    CHECK (lowered);
+#endif
+}
+
+TEST_CASE ("link: a record is used only within what the measuring makes, every value a number")
+{
+    Measurer m;
+    REQUIRE (m.prepare (48000.0));
+    Test::KeepAll keep;
+    Test::feed (m, keep, Test::noise (5, 0.3, 48000), Test::noise (6, 0.3, 48000), 512);
+    REQUIRE (keep.hops.size () > 10);
+    REQUIRE (keep.frames.size () > 4);
+    for (const HopRecord& h : keep.hops)
+        CHECK (usable (h));
+    for (const FrameRecord& f : keep.frames)
+        CHECK (usable (f));
+
+    const float nan = std::numeric_limits<float>::quiet_NaN (), inf = std::numeric_limits<float>::infinity ();
+    auto frameWith = [&] (auto change) {
+        auto f = std::make_unique<FrameRecord> (keep.frames[3]);
+        change (*f);
+        return usable (*f);
+    };
+    REQUIRE (keep.frames[3].binCount < static_cast<uint32_t> (kMaxSentBins));
+    CHECK_FALSE (frameWith ([&] (FrameRecord& f) { f.bins[3][1] = nan; }));
+    CHECK_FALSE (frameWith ([&] (FrameRecord& f) { f.bins[f.binCount - 1][3] = -inf; }));
+    CHECK_FALSE (frameWith ([&] (FrameRecord& f) { f.bins[0][0] = 2.0e12f; }));
+    CHECK (frameWith ([&] (FrameRecord& f) { f.bins[f.binCount][0] = nan; })); // past the bins sent: not read
+    CHECK_FALSE (frameWith ([&] (FrameRecord& f) { f.bands[2].kC = static_cast<double> (nan); }));
+    CHECK_FALSE (frameWith ([&] (FrameRecord& f) { f.bands[7].pL = 1.0e40; }));
+    CHECK_FALSE (frameWith ([&] (FrameRecord& f) { f.binCount = 0; }));
+    CHECK_FALSE (frameWith ([&] (FrameRecord& f) { f.binCount = kMaxSentBins + 1; }));
+    CHECK_FALSE (frameWith ([&] (FrameRecord& f) { f.size = 3000; }));
+    CHECK_FALSE (frameWith ([&] (FrameRecord& f) { f.size = 1024; }));
+    CHECK_FALSE (frameWith ([&] (FrameRecord& f) { f.binStep = 1; }));
+    CHECK_FALSE (frameWith ([&] (FrameRecord& f) { f.firstBin = f.size / 2 - 2 * f.binCount + 4; })); // its last bin past the middle
+    CHECK_FALSE (frameWith ([&] (FrameRecord& f) { f.firstBin = (f.flags & kFlagOtherHalf) ? 1u : 0u; }));
+    CHECK_FALSE (frameWith ([&] (FrameRecord& f) { f.sampleRate = static_cast<double> (nan); }));
+    CHECK_FALSE (frameWith ([&] (FrameRecord& f) { f.sampleRate = 0.0; }));
+    CHECK_FALSE (frameWith ([&] (FrameRecord& f) { f.running = -1; }));
+    CHECK_FALSE (frameWith ([&] (FrameRecord& f) { f.position = INT64_MAX; }));
+
+    auto hopWith = [&] (auto change) {
+        HopRecord h = keep.hops[5];
+        change (h);
+        return usable (h);
+    };
+    CHECK_FALSE (hopWith ([&] (HopRecord& h) { h.sumLL = static_cast<double> (nan); }));
+    CHECK_FALSE (hopWith ([&] (HopRecord& h) { h.sumLR = static_cast<double> (inf); }));
+    CHECK_FALSE (hopWith ([&] (HopRecord& h) { h.sumRR = -1.0; }));
+    CHECK_FALSE (hopWith ([&] (HopRecord& h) { h.frames = 0; }));
+    CHECK_FALSE (hopWith ([&] (HopRecord& h) { h.peakL = nan; }));
+    CHECK_FALSE (hopWith ([&] (HopRecord& h) { h.sampleRate = 0.0; }));
+
+    // the check of the values themselves, four and eight at a time and one by one
+    std::vector<float> v (37, 0.5f);
+    for (size_t i = 0; i < v.size (); ++i)
+    {
+        CAPTURE (i);
+        CHECK (numbersWithin (v.data (), v.size (), 1.0f));
+        v[i] = nan;
+        CHECK_FALSE (numbersWithin (v.data (), v.size (), 1.0f));
+        v[i] = 1.5f;
+        CHECK_FALSE (numbersWithin (v.data (), v.size (), 1.0f));
+        v[i] = -1.0f;
+        CHECK (numbersWithin (v.data (), v.size (), 1.0f));
+        v[i] = 0.5f;
     }
 }

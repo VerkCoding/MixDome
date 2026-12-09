@@ -143,6 +143,11 @@ uint32_t currentProcessId () noexcept
     return GetCurrentProcessId ();
 }
 
+bool lowerThisThread () noexcept
+{
+    return SetThreadPriority (GetCurrentThread (), THREAD_PRIORITY_BELOW_NORMAL) != 0;
+}
+
 uint32_t dawProcessId () noexcept
 {
     uint32_t pid = GetCurrentProcessId ();

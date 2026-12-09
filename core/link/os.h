@@ -46,6 +46,11 @@ bool processAlive (uint32_t pid, uint64_t start) noexcept;
 // The IDs of the running processes whose program file has this name (for tools).
 std::vector<uint32_t> processesNamed (const std::string& exeName);
 
+// The calling thread below normal priority (the Stage's analysis): on a busy computer it gives
+// way to the host's threads and to other programs, so that under full load the picture slows,
+// never the host. False when the system refuses it (the thread then runs as it was).
+bool lowerThisThread () noexcept;
+
 // A thread's sleeps to moments on std::chrono::steady_clock (the Stage's analysis, a step every
 // 50 ms), each ending after its moment, never before it, whatever timer the system runs
 // (measured in REAPER: 0.6 to 0.7 ms after it in median, 2.6 ms at most). A plain sleep on Windows ends on the system timer's tick, 15.6 ms

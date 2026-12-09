@@ -29,6 +29,8 @@ struct Workspace
     std::vector<char> inSet;
     std::vector<double> sub;     // the Cholesky factor of M on the passive set
     std::vector<double> s, w;
+    // room for n unknowns: allocates when n is larger than before (std::bad_alloc if refused, the
+    // workspace then as before, asked again next time)
     void reserve (int n);
 };
 
@@ -41,8 +43,9 @@ void cholSolve (const double* l, int n, int lda, double* x) noexcept;
 
 // The problem above. m: n x n, row-major (leading dimension n); h: in, a start (negative
 // entries are taken as 0); out, the solution. Returns the number of passive-set changes, or
-// -1 if a restricted M was not positive definite (h then holds the last feasible point).
-int solve (const double* m, const double* b, int n, double* h, Workspace& ws) noexcept;
+// -1 if a restricted M was not positive definite (h then holds the last feasible point). Not
+// noexcept: the workspace grows for a larger n than before.
+int solve (const double* m, const double* b, int n, double* h, Workspace& ws);
 
 } // namespace Nnls
 } // namespace MixDome

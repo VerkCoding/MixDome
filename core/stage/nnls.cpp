@@ -3,6 +3,8 @@
 
 #include "nnls.h"
 
+#include "gram.h"
+
 #include <algorithm>
 #include <cfloat>
 #include <cmath>
@@ -10,16 +12,29 @@
 namespace MixDome {
 namespace Nnls {
 
+namespace {
+
+// the rows' products, the processor's fastest way (the factor's inner loops)
+double dot (const double* a, const double* b, int n) noexcept
+{
+    static const Gram::DdotKernel kernel = Gram::bestDdot ();
+    return kernel (a, b, n);
+}
+
+} // namespace
+
 void Workspace::reserve (int n)
 {
     const size_t u = static_cast<size_t> (n);
     if (inSet.size () < u)
     {
+        // inSet's size says how far the rest reaches, so it grows last: if anything before it is
+        // refused, all of it is asked for again next time
         passive.reserve (u);
-        inSet.resize (u);
         sub.resize (u * u);
         s.resize (u);
         w.resize (u);
+        inSet.resize (u);
     }
 }
 
@@ -28,9 +43,7 @@ bool cholesky (double* a, int n, int lda) noexcept
     for (int j = 0; j < n; ++j)
     {
         double* rj = a + static_cast<size_t> (j) * lda;
-        double d = rj[j];
-        for (int k = 0; k < j; ++k)
-            d -= rj[k] * rj[k];
+        double d = rj[j] - dot (rj, rj, j);
         if (!(d > 0.0))
             return false;
         d = std::sqrt (d);
@@ -38,10 +51,7 @@ bool cholesky (double* a, int n, int lda) noexcept
         for (int i = j + 1; i < n; ++i)
         {
             double* ri = a + static_cast<size_t> (i) * lda;
-            double v = ri[j];
-            for (int k = 0; k < j; ++k)
-                v -= ri[k] * rj[k];
-            ri[j] = v / d;
+            ri[j] = (ri[j] - dot (ri, rj, j)) / d;
         }
     }
     return true;
@@ -52,10 +62,7 @@ void cholSolve (const double* l, int n, int lda, double* x) noexcept
     for (int i = 0; i < n; ++i)
     {
         const double* ri = l + static_cast<size_t> (i) * lda;
-        double v = x[i];
-        for (int k = 0; k < i; ++k)
-            v -= ri[k] * x[k];
-        x[i] = v / ri[i];
+        x[i] = (x[i] - dot (ri, x, i)) / ri[i];
     }
     for (int i = n - 1; i >= 0; --i)
     {
@@ -66,7 +73,7 @@ void cholSolve (const double* l, int n, int lda, double* x) noexcept
     }
 }
 
-int solve (const double* m, const double* b, int n, double* h, Workspace& ws) noexcept
+int solve (const double* m, const double* b, int n, double* h, Workspace& ws)
 {
     if (n <= 0)
         return 0;
@@ -111,10 +118,7 @@ int solve (const double* m, const double* b, int n, double* h, Workspace& ws) no
         for (size_t c = 0; c < p; ++c)
         {
             const double* lc = row (c);
-            double v = mj[set[c]];
-            for (size_t k = 0; k < c; ++k)
-                v -= lp[k] * lc[k];
-            v /= lc[c];
+            const double v = (mj[set[c]] - dot (lp, lc, static_cast<int> (c))) / lc[c];
             lp[c] = v;
             d -= v * v;
         }
@@ -164,10 +168,7 @@ int solve (const double* m, const double* b, int n, double* h, Workspace& ws) no
         for (size_t r = 0; r < p; ++r)
         {
             const double* lr = row (r);
-            double v = b[set[r]];
-            for (size_t k = 0; k < r; ++k)
-                v -= lr[k] * x[k];
-            x[r] = v / lr[r];
+            x[r] = (b[set[r]] - dot (lr, x, static_cast<int> (r))) / lr[r];
         }
         for (size_t r = p; r-- > 0;)
         {

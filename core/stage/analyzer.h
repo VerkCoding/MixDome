@@ -47,28 +47,68 @@ ResponseWindows responseWindows (uint32_t response) noexcept; // a value it does
 inline constexpr double kLagPeakNeeded = 20.0;     // a lag is believed above this peak height
 inline constexpr int kLagStableNeeded = 3;         // after that many like readings in a row (one a second)
 inline constexpr double kLagToMove = 0.9;          // and moves a Node's frames from this size on (a whole sample, less a clean reading's noise)
+// A nonlinear chain on the master (a glue compressor, a maximizer, a tape) turns the mix's phase,
+// which the reading took for lags of 1 to 5 samples and moved Nodes by. The estimate's complex
+// filters take in a lag of a sample or two, so a lag under kLagSmall moves a Node's frames only on
+// a firm peak while the part is Estimated with a high fit; a larger one is no chain's phase and
+// more than the filters take in (a host that does not line the parts up), and moves as above.
+// Such a chain delays every part alike (in REAPER, after a tape and a mastering suite, all parts
+// read 1.1 to 3 samples, and the firmest moved alone): a small lag moves a Node only by what it
+// reads beyond the parts' common lag (the median of the small lags read on a believed peak, 0 for
+// a Node alone), and what all read alike is left to the filters and the mix's time shift.
+inline constexpr double kLagSmall = 8.0;           // samples
+inline constexpr double kLagPeakFirm = 40.0;       // twice the height a lag is believed at
+inline constexpr double kLagFitToMove = 0.9;       // the part's fit, 0 to 1
+// A part that repeats itself, a bass above all, reads a second peak a period away nearly as high
+// as the first (in REAPER a bass read 278 samples one way and 42 the other in turn, its period of
+// 320 between them, and three readings in a row moved it the wrong way; at its wrong place it
+// was never read firmly enough to move back). A lag of kLagSmall or more moves a Node's frames
+// only where the reading stands kLagOverPresent times as high as at the present alignment. And a
+// move is checked once the estimate has had kLagCheckSeconds of the part's sound after it: where
+// the part's fit, averaged over kLagFitSeconds, stands kLagFitFall under its average before the
+// move, the move is undone and that offset is not taken again while the part lasts. A move
+// before the part has been Estimated that long is not checked (there is no fit to hold it to).
+inline constexpr double kLagOverPresent = 2.0;
+inline constexpr double kLagCheckSeconds = 12.0;   // of the part's sound
+inline constexpr double kLagFitSeconds = 4.0;
+inline constexpr double kLagFitFall = 0.05;        // of the fit, 0 to 1
 
 // The Estimated layer. A part is Estimated once the solve has had a second of its sound
-// since it appeared or since the solve last forgot it: with no frame from it for
-// three seconds, three times the solve's memory, its own data in the solve is under 5 % and its
-// gains drift toward 1 (a short rest keeps the layer: what is drawn then is still the mix's).
+// since it appeared or since it last went three seconds without a frame, when that second is
+// counted again from nothing (a short rest keeps the layer: what is drawn then is still the
+// mix's).
 inline constexpr double kEstimatedAfterSeconds = 1.0;
+// A part's split with another is in doubt, and that part named (ScenePart::sharesWith), when the
+// pull decides a tenth of its answer or more for want of telling the two apart.
+inline constexpr double kSharesNamedFrom = 0.1;
 inline constexpr double kEstimateForgetsSeconds = 3.0;
 // A frame of the mix waits for the Nodes' frames of its moment at most this many steps (a Node
 // whose frame is not there and who has not gone past that moment yet); then it goes in without.
 inline constexpr int kEstimateWaitSteps = 2;
-// The solves' share of one step, in microseconds: a whole solve with 64 stereo parts takes
-// about 2 ms, with a look for buses about 5, so they spread over a few steps. A piece of
-// the solve is begun while the step's share is not spent, so a step's share passes it by at most
-// the piece it ends with.
-inline constexpr double kSolveMicrosPerStep = 400.0;
-// Past 64 parts a solve's work grows with about the square of the parts (a solve every
-// 0.5 s cost 0.6 % of a core at 64 parts, 1.9 % at 128, 20 % at 256, in the bench, every part
-// sounding), and so does the share, up to 2 ms a step: a solve every half second
-// up to about 128 parts, about every second at 256.
+// The estimate, after a step in which it could not be made (memory refused while parts came): let
+// go whole, and tried again after this long; the Own layer and Hearing go on meanwhile.
+inline constexpr double kEstimateRetrySeconds = 10.0;
+// The whole solve's share of one step, in microseconds, spent a piece at a time: a piece is begun
+// while the step's share is not spent, so a step's share passes it by at most the piece it ends
+// with. A whole solve costs some 20 ms at 64 parts, 53 at 128 and 224 at 256 (the bench, every part
+// stereo; about half that with a quarter of them stereo, as a multitrack's stems), its work growing
+// with more than the square of the parts. 1 ms a step up to 64 parts: a solve every half second,
+// as the reference has it; then 0.6 ms more for every 64 parts more (1.6 ms at 128, a solve about
+// every second), up to 2 ms (about every 4 s at 256, where the fast gain's own solve, below,
+// follows a ride).
+inline constexpr double kSolveMicrosPerStep = 1000.0;
+inline constexpr double kSolveMicrosMorePer64 = 600.0;
 inline constexpr int kSolveShareParts = 64;
 inline constexpr double kSolveMicrosMostPerStep = 2000.0;
 double solveShareMicros (int parts) noexcept;
+// The fast gain's solve has a share of its own, taken first, so that it ends within half a second
+// whatever the whole solve's pace (a ride followed as soon at 256 parts as at 64). It costs about
+// 1 ms at 64 parts, 4.5 ms at 128 and 27 ms at 256 (the bench, every part stereo; some 8 ms of it
+// at 256 the frames waiting, put in at its start, which would be put in with the next batch
+// anyway); its share grows with the square of the parts past 64, enough for it in ten steps.
+inline constexpr double kFastMicrosPerStep = 200.0;
+inline constexpr double kFastMicrosMostPerStep = 4000.0;
+double fastShareMicros (int parts) noexcept;
 
 // Hearing: each part's spectrum over the long window as components, single bins below 500 Hz and
 // bins grouped by half a Cam above (against every bin a component: loudness within 0.4 %, the
@@ -102,6 +142,54 @@ inline constexpr int kMaskingReadyFrames = 8;      // each half's frames of the 
 inline constexpr double kMaskingCoverShown = 0.02; // a part covering less than this share is not named
 inline constexpr double kMaskingGoesWith = 0.3;    // one with this share of its sound or more coherent with the part is said to go with it
 
+// The master tap (core/stage/tap.h): the first Node whose role is "after the master's processing"
+// (kRoleAfter) with frames of the Stage's shape. It is never a part of the estimate; its frames go in
+// with the mix's, and each part's sound is carried through the processing's transfer, so that the
+// Estimated layer, Hearing and the masking take the parts as heard after it. Its values are used
+// once the frames that came with the tap's hold this share of the window's.
+inline constexpr double kTapAfterShare = 0.5;
+// The tap's frame of a moment comes after the mix's by the latency of the master's processing and,
+// in a host that processes tracks ahead of the master, by that lead as well: 0.34 s in REAPER after
+// a mastering chain of 7566 samples, with its 0.2 s render-ahead. With the tap in use, a frame of
+// the mix waits for the tap's at most this long (the Nodes' frames for kEstimateWaitSteps), every
+// part keeps its spectra that much longer, and the windows of the values after the processing end
+// at the part's newest frame that came with the tap's, at most this long (and a step) before now.
+inline constexpr double kTapWaitSeconds = 1.0;
+// A Node that holds nearly the whole mix (the share of the mix's power coherent with it, over the
+// lag's memory, this much or more) while two other parts of at least a tenth of the mix's level each
+// sound looks like a Node after the master's processing (or a bus of everything): it leaves the
+// solve until the user says what it is.
+inline constexpr double kLooksAfterCoherence = 0.9;
+inline constexpr double kLooksAfterLetGo = 0.8;   // and is let go under this
+inline constexpr double kLooksAfterOthersDb = -10.0;
+inline constexpr int kLooksAfterOthers = 2;
+
+// When a part's Estimated values are drawn as sure (the rest faded, with the reasons: SceneWhy, core/
+// link/layout.h). Measured offline against truths on two songs, a made set of five scenes and made
+// master chains (a glue compressor, a limiter, a multiband compressor, a widener): of the cells
+// drawn as sure, 95 % or more within 1 dB of the truth.
+//   settled: the estimate has had the part for 4 s (and the tap's frames for 4 s), and its way into
+//   the mix before the master's processing (as heard over its own power, the short window, read
+//   every half second) moved by 0.5 dB at most over the last 2 s;
+//   its confidence 0.95 or more; the detector quiet (core/stage/detector.h);
+//   per band, its level within 30 dB of the mix's there (20 dB where the master's processing moves
+//   its gain by 0.8 dB or more from frame to frame on average: a limiter, a multiband compressor);
+//   and the bands within that hold 90 % of its power or more;
+//   and the Nodes explain 95 % or more of the mix where it sounds (its fit). Found live on a song
+//   whose two piano parts, nearly the same sound, began together: the estimate took about 20 s to
+//   fit them, and meanwhile, with the detector quiet, they were drawn as sure at fits of 0.6 to 0.9
+//   and 1 to 3 dB off. Where the Nodes explain the mix, sure parts there read 0.999 or more.
+inline constexpr double kSureFit = 0.95;
+inline constexpr double kSureSettleSeconds = 4.0;
+inline constexpr double kSureWayDb = 0.5;
+inline constexpr int kSureWayReadings = 4;        // half a second apart: 2 s
+inline constexpr double kSureWaySeconds = 0.5;
+inline constexpr double kSureConfidence = 0.95;
+inline constexpr double kSureShareDb = -30.0;
+inline constexpr double kTapFastMoveDb = 0.8;
+inline constexpr double kSureShareFastDb = -20.0;
+inline constexpr double kSurePowerShare = 0.9;
+
 // Tangent law on RMS amplitudes, speakers at +-30 degrees, + to the right; from the two powers.
 double azimuthDegrees (double powerL, double powerR) noexcept;
 
@@ -111,20 +199,51 @@ public:
     explicit Analyzer (Link& link);
     ~Analyzer ();
 
-    // One pass over the link. seconds: the time since the last call (for "not running").
+    // One pass over the link. seconds: the time since the last call (for "not running"). It does
+    // not throw: a pass that fails halfway (memory refused) lets go of what the analysis has
+    // learnt, as a Stage just added, so that nothing half made is used again.
     void step (double seconds);
+
+    // For tests: the records left out (core/link/record_check.h), the passes that failed halfway,
+    // and whether the estimate is waiting to be tried again after one.
+    uint64_t recordsLeftOut () const noexcept { return leftOut_; }
+    int startedOver () const noexcept { return startedOver_; }
+    bool estimateWaiting () const noexcept { return steps_ < estimateAfter_; }
 
 private:
     struct Part;
 
+    void stepOnce (double seconds);
+    void startOver () noexcept;
+    void dropEstimate () noexcept;
+
     void follow (uint32_t index, Part& part, double seconds);
     void pair (Part& node);
     void estimateLag (uint32_t index, Part& node);
+    // a Node's fit averaged, and its last move checked against it (kLagCheckSeconds)
+    void checkMove (uint32_t index, Part& node);
+    double commonLag (uint32_t index) const;
     // mix: the mix's own entry of this step, for Z (none for the mix itself); the part's window
     // sums move on
     void fill (ScenePart& out, uint32_t index, Part& part, const ScenePart* mix);
     void estimate ();
     void fillEstimated (ScenePart& out, uint32_t index, Part& part, const ScenePart* mix);
+    // the master tap: the user's roles read again (all slots), the tap chosen; a part's sound after
+    // the processing kept from the frame of the moment at q; its sums over the frames of a window;
+    // how much of the mix a Node holds (for the look after)
+    void readRoles ();
+    void chooseTap ();
+    void keepAfter (Part& part, int e, int64_t q, int half);
+    uint32_t afterSums (const Part& part, int64_t from, int64_t to, double (*sums)[10], uint32_t& frames, double* own) const;
+    // how far back the values after the processing reach from now (running samples), or -1 when
+    // the part's newest frame that came with the tap's is older than the tap's wait allows
+    int64_t afterLag (const Part& part, int64_t now) const;
+    // how many spectra a part keeps (the Stage's at slot 0): longer while a tap is in use
+    int keptFor (uint32_t index, const Part& part) const;
+    void lookAfter (uint32_t index, Part& part);
+    // the sure state of an Estimated part: its reasons and sure bands from its band levels (both
+    // sides summed) and the mix's
+    void sureState (ScenePart& out, Part& part, int e, const double* bandPower, bool afterOk, double wayDb);
     // Hearing: the components of a sample rate's frames; a frame's bins into them; a part's
     // Hearing values worked out (on its turn) and written into its scene entry
     void hearingLayout (double sampleRate, uint32_t size, uint32_t first, uint32_t bins);
@@ -155,6 +274,9 @@ private:
     uint64_t scenes_ = 0;
     double microsSum_ = 0.0;
     uint64_t steps_ = 0;
+    uint64_t leftOut_ = 0;
+    int startedOver_ = 0;
+    uint64_t estimateAfter_ = 0;      // the estimate waits until this step (after a failed one)
     uint32_t response_ = kResponseNormal; // read from the header at each step
     ResponseWindows windows_ = responseWindows (kResponseNormal);
 
@@ -165,9 +287,20 @@ private:
     uint64_t estStage_ = 0;            // the Stage's generation it was set up for
     std::vector<uint8_t> estHas_;      // per slot: the estimator has it
     uint64_t mixFed_ = 0;              // the Stage's frames up to here have gone into it
-    bool solveWanted_ = false;
+    bool solveWanted_ = false, fastWanted_ = false;
     uint64_t rolesSeen_ = ~uint64_t (0); // the header's labelsSeq when the roles were last read
+    uint64_t rolesParts_ = 0;            // and the live parts then (their generations, mixed)
+    std::vector<uint8_t> role_;          // per slot: the role the user set, plus one (0: none)
     std::vector<const float*> feed_;
+
+    // the master tap
+    uint32_t tap_ = kSceneNoSlot;        // the slot in use (kSceneNoSlot: none)
+    uint64_t tapGeneration_ = 0;
+    int64_t tapFrames_ = 0;              // the mix's frames fed with the tap's since it came
+    int64_t lastFed_ = INT64_MIN;        // the newest moment fed
+    const ScenePart* tapOwn_ = nullptr;  // the tap's own entry of this step (Z after the processing)
+    std::vector<float> binLog2_[2], binK_[2]; // per half and sent bin of the estimate: log2 f, and K (f)
+    std::vector<int> binBand_8_[2];      // and its band (records.h), or -1
 
     // Hearing
     struct HearingLayout
@@ -199,10 +332,13 @@ private:
     double maskW_[2] = {0.0, 0.0}, maskW2_[2] = {0.0, 0.0};
     uint32_t maskFrames_[2] = {0, 0};
     double maskForget_ = 0.0;          // per frame of a half
+    double shiftSquare_ = 0.0;         // the mix's time shift squared, over about a second of the frames fed
     // per slot of a part that may cover the focus: per bin, its cross with the focus, its power
-    // (both mono) and its power in the mix, with the same forgetting; its gains as of this step
+    // (both mono) and its power in the mix, with the same forgetting; its way into the mix as of
+    // this step: per band, the powers from its left, from its right and their cross, the mix's two
+    // sides summed (Estimator::power), and a zero
     std::vector<std::vector<float>> coverSums_;
-    std::vector<std::array<float, kBands * 4>> coverGains_;
+    std::vector<std::array<float, kBands * 4>> coverPowers_;
     std::vector<uint64_t> coverGeneration_; // per slot: the instance its sums are of
     std::vector<int> coverE_;          // per slot: its estimate index this step, or -1
     std::vector<int> binBand_;         // per bin as maskSums_: its band, or -1 for none heard

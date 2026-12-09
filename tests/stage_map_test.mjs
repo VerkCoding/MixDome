@@ -39,11 +39,14 @@ near(M.weightOf(-21, -6), 0.5);
 near(M.weightOf(-40, -6), 0.3);
 near(M.weightOf(0, -6), 1);
 
-// the fit over the whole mix: weighted by power
-near(M.mixFit([{ rel: 0, fit: 1 }, { rel: -10, fit: 0 }]), 1 / 1.1);
-near(M.mixFit([{ rel: -3, fit: 0.9 }, { rel: -3, fit: 0.5 }]), 0.7);
-assert.equal(M.mixFit([]), null);
-assert.equal(M.mixFit([{ rel: -3, fit: null }]), null);
+// how much of the mix the Nodes explain: one less the share no Node explains; none before the
+// estimate's first solve
+near(M.explainedOf(0.03), 0.97);
+near(M.explainedOf(0), 1);
+near(M.explainedOf(1.2), 0);
+assert.equal(M.explainedOf(-1), null);
+assert.equal(M.explainedOf(undefined), null);
+assert.equal(M.explainedOf(NaN), null);
 
 // Z, the level in the mix: 0 dB nearest, -30 dB and below furthest
 near(M.distOf(0), M.NEAR);
@@ -106,5 +109,45 @@ assert.equal(M.sortLevel(-12, -10.5, 1), -10.5);
   }
   assert.equal(swaps, 0, "parts that only jitter changed places");
 }
+
+// why a part is drawn faint, most telling first; the detector named by its cause
+assert.deepEqual(M.reasonsOf(0, M.CAUSE_QUIET), []);
+assert.deepEqual(M.reasonsOf(M.WHY_MEASURING, M.CAUSE_QUIET), ["measuring"]);
+assert.deepEqual(M.reasonsOf(M.WHY_QUIET | M.WHY_CONFIDENCE | M.WHY_MEASURING | M.WHY_DETECTOR, M.CAUSE_PROCESSING), ["processing", "measuring", "shared", "quiet"]);
+assert.deepEqual(M.reasonsOf(M.WHY_DETECTOR, M.CAUSE_NO_NODE), ["nonode"]);
+assert.deepEqual(M.reasonsOf(M.WHY_DETECTOR, M.CAUSE_QUIET), ["unfollowed"]);
+assert.deepEqual(M.reasonsOf(M.WHY_UNEXPLAINED, M.CAUSE_QUIET), ["unexplained"]);
+assert.deepEqual(M.reasonsOf(M.WHY_QUIET | M.WHY_UNEXPLAINED | M.WHY_CONFIDENCE, M.CAUSE_QUIET), ["shared", "unexplained", "quiet"]);
+
+// where the figures are measured: processing the Stage cannot follow wins over the tap
+assert.equal(M.pointOf(-1, M.CAUSE_QUIET), "before");
+assert.equal(M.pointOf(undefined, M.CAUSE_QUIET), "before");
+assert.equal(M.pointOf(7, M.CAUSE_QUIET), "after");
+assert.equal(M.pointOf(0, M.CAUSE_NO_NODE), "after");
+assert.equal(M.pointOf(-1, M.CAUSE_NO_NODE), "before");
+assert.equal(M.pointOf(7, M.CAUSE_PROCESSING), "unfollowed");
+assert.equal(M.pointOf(-1, M.CAUSE_PROCESSING), "unfollowed");
+// a part's values: through the tap whenever it is in use, the detector on or not
+assert.equal(M.partPointOf(7), "after");
+assert.equal(M.partPointOf(0), "after");
+assert.equal(M.partPointOf(-1), "before");
+assert.equal(M.partPointOf(undefined), "before");
+
+// the analysis band of each of Hearing's octave bands: 31.5 and 63 Hz in the first (20 to 80 Hz),
+// 8 and 16 kHz in the last (5.12 to 20 kHz), one each between
+assert.deepEqual(M.OCTAVE_CENTRES_HZ.map((hz) => M.bandOfHz(hz)), [0, 0, 1, 2, 3, 4, 5, 6, 7, 7]);
+assert.equal(M.bandOfHz(10), 0);
+assert.equal(M.bandOfHz(80), 1);
+assert.equal(M.bandOfHz(79.9), 0);
+assert.equal(M.bandOfHz(30000), 7);
+// sure bands 1 to 6 (80 Hz to 5.12 kHz): the octaves 125 Hz to 4 kHz are sure, the rest not
+assert.deepEqual(M.OCTAVE_CENTRES_HZ.map((_, i) => M.octaveSure(0b01111110, i)), [false, false, true, true, true, true, true, true, false, false]);
+assert.deepEqual(M.OCTAVE_CENTRES_HZ.map((_, i) => M.octaveSure(0xff, i)), M.OCTAVE_CENTRES_HZ.map(() => true));
+assert.deepEqual(M.OCTAVE_CENTRES_HZ.map((_, i) => M.octaveSure(0, i)), M.OCTAVE_CENTRES_HZ.map(() => false));
+
+// what the master's processing adds, by band, from 1 %
+assert.deepEqual(M.addedBands([0, 0.002, 0, 0, 0, 0, 0.043, 0.156]), [[2560, 5120, 0.043], [5120, 20000, 0.156]]);
+assert.deepEqual(M.addedBands(undefined), []);
+assert.deepEqual(M.addedBands([0.5, 0.01], 0.2), [[20, 80, 0.5]]);
 
 console.log("stage_map: all checks passed");

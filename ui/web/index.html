@@ -67,7 +67,14 @@
   header { position: fixed; top: 0; left: 0; right: 0; z-index: 5; display: flex; flex-wrap: nowrap; align-items: center; gap: 8px 12px;
            padding: 8px 12px; background: var(--panel); border-bottom: 1px solid var(--rule); backdrop-filter: blur(10px); }
   header > * { flex: none; }
-  header > #mix { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  /* short of room (the plug-in's window opens 960 px wide), the mix's line gives way first, then
+     the figure, the point and the status take their short forms (stage.js), the whole in their
+     tooltips */
+  header > #mix { flex: 0 100 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  header > #state { flex: 0 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; }
+  header > #point { flex: 0 2 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; display: inline-block; }
+  header > #match { flex: 0 4 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; display: inline-block; }
+  header > #state.brief, header > #point.brief, header > #match.brief { flex: none; }
   header > .grow { flex: 1 1 0; min-width: 0; }
   .brand { display: inline-flex; align-items: center; gap: 7px; margin-right: 2px; }
   .brand svg { width: 22px; height: 22px; stroke: var(--accent); fill: none; stroke-width: 1.6; stroke-linecap: round; }
@@ -111,6 +118,7 @@
   .lbl i { width: 7px; height: 7px; border-radius: 50%; flex: none; box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--bg) 75%, transparent); }
   .lbl b { font-weight: 500; max-width: 16ch; overflow: hidden; text-overflow: ellipsis; }
   .lbl.fading { color: var(--ink-3); }
+  .lbl.unsure b { font-style: italic; }
   .lbl.sel { background: color-mix(in srgb, var(--bg) 88%, transparent); border-color: var(--accent); text-shadow: none; }
   .lbl.guide { border: none; color: var(--ink-3); font-size: 11px; padding: 0 2px; }
   .lbl.guide.ear { color: var(--second); }
@@ -176,6 +184,9 @@
   .ob i { position: absolute; left: 0; right: 0; bottom: 0; display: block; }
   .ob .oh.edge { opacity: 0.45; }
   .ob .oh.under { background: var(--ink-3) !important; opacity: 0.55; }
+  /* a band where the part's level is less sure: drawn faint inside a dashed edge */
+  .oc.uns .ob { box-shadow: inset 0 0 0 1px var(--rule-2); background: repeating-linear-gradient(135deg, var(--raise) 0 3px, transparent 3px 6px); }
+  .oc.uns .ob i { opacity: 0.35; }
   .oc span { font-size: 10px; color: var(--ink-3); text-align: center; margin-top: 2px; }
   .oc .mg { margin-top: 0; min-height: 13px; font-variant-numeric: tabular-nums; color: var(--ink-2); }
   .oc .mg.under { color: var(--warn); }
@@ -215,6 +226,8 @@
   #list tr.sel td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
   #list tr.mix td { color: var(--ink-2); font-style: italic; }
   #list tr.dim td { color: var(--ink-3); }
+  #list tr.uns td { color: var(--ink-2); }
+  #list tr.uns td.nm span:last-child { font-style: italic; }
   #list tr.dim td.lv { background-image: none; }
   #list tr.sep td { text-align: left; color: var(--ink-3); font-size: 11px; padding: 12px 12px 4px; border-bottom: 1px solid var(--rule); white-space: normal; }
   #list tr.empty td { text-align: left; color: var(--ink-3); padding: 12px; white-space: normal; }
@@ -224,6 +237,10 @@
   #list input.rename { width: 104px; font-size: 12px; padding: 0 4px; position: relative; z-index: 1; }
   #list td.nm.editing { overflow: visible; text-overflow: clip; }
 
+  /* narrower than the whole bar: Settings, List and About keep their icons, their words in their
+     tooltips; narrower still, the logo without its name */
+  @media (max-width: 1280px) { .tool { font-size: 0; gap: 0; padding: 4px 8px; } }
+  @media (max-width: 1080px) { .brand b { display: none; } }
   @media (max-width: 760px) { :root { --side-w: min(300px, 58vw); } }
   @media (max-width: 640px) { header { flex-wrap: wrap; } .brand b { display: none; } .tool { padding: 3px 7px; } }
 </style>
@@ -237,8 +254,9 @@
     <b>MixDome</b>
   </span>
   <span id="state" class="pill waiting">Waiting for the Stage…</span>
+  <span id="point" class="chip idle" hidden></span>
   <span id="match" class="chip" hidden
-        title="How much of the mix the parts with a Node explain, weighted by level. Low when some tracks have no Node, or when a compressor, limiter or tape effect comes after the Stage."></span>
+        title="How much of the mix's power the parts with a Node explain. The rest is sound from no Node: tracks without one, noise, or effects that change over time, such as a modulated reverb or a doubler. It also reads low for a while after parts begin, until the analysis has fitted them."></span>
   <span id="mix" class="muted"></span>
   <span class="grow"></span>
   <span class="seg" role="group" aria-label="Height">
@@ -250,11 +268,11 @@
     <button id="vtop" title="Seen from above: left to right and near to far">Top</button>
     <button id="vfront" title="Seen from behind the listener: left to right and low to high">Front</button>
   </span>
-  <button id="setbtn" class="tool" aria-expanded="false" title="Response, Listening, Hide under and Theme">
+  <button id="setbtn" class="tool" aria-expanded="false" title="Settings: Response, Listening, Hide under and Theme">
     <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4.5h12M2 11.5h12"/><circle cx="5.5" cy="4.5" r="1.8" fill="var(--raise)"/><circle cx="10.5" cy="11.5" r="1.8" fill="var(--raise)"/></svg>Settings</button>
-  <button id="listbtn" class="tool" aria-pressed="true" title="The panel on the right: the selected part and the list of parts">
+  <button id="listbtn" class="tool" aria-pressed="true" title="List: the panel on the right, the selected part and the list of parts">
     <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="11" rx="2"/><path d="M10 2.5v11"/></svg>List</button>
-  <button id="aboutbtn" class="tool" aria-expanded="false" title="What the stage shows, and the licence">
+  <button id="aboutbtn" class="tool" aria-expanded="false" title="About: what the stage shows, and the licence">
     <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.2v4M8 4.8v.1"/></svg>About</button>
 </header>
 <div id="settings" class="card" hidden>
@@ -293,6 +311,8 @@
       Stretched sideways: a wide part.</li>
     <li><svg viewBox="0 0 26 16" aria-hidden="true"><circle cx="13" cy="8" r="6" fill="none" style="stroke: var(--key-c)" stroke-width="1.5" stroke-dasharray="2.5 2"/></svg>
       Outline: a bus or a return.</li>
+    <li><svg viewBox="0 0 26 16" aria-hidden="true"><circle cx="13" cy="8" r="6" style="fill: var(--key-a)" opacity="0.3"/></svg>
+      Faint: less sure, or still being measured. Its details say why.</li>
     <li><svg viewBox="0 0 26 16" aria-hidden="true"><path d="M1 8h24" style="stroke: var(--accent)" stroke-width="1.5"/><circle cx="13" cy="8" r="3" style="fill: var(--accent)"/></svg>
       <span id="keyheight">Height: where you hear it. Your ears are at 3 kHz.</span></li>
   </ul>
@@ -323,8 +343,10 @@
     <li><b>Near and big</b>: its level against the whole mix. The rings on the floor mark 0, −10, −20 and −30 dB. Quieter parts are also drawn fainter.</li>
     <li><b>Stretched sideways</b>: wide, when its left and right have little in common.</li>
   </ul>
-  <p>Each part is shown where the mix puts it: after its fader, pan and width and the buses it goes through. MixDome works this out by comparing the parts with the mix, without reading the host's routing. For about the first second it shows a part as it sounds on its own track and marks it "own". The figure in the top bar says how much of the mix the parts explain.</p>
-  <p>Put a Node last on every track you want on the stage, and the Stage first on the master, before any compressor, limiter or tape effect: processing after the Stage breaks the comparison. A Node on a bus or a group track should be marked as a bus (click it, then Bus), or the parts that go through it read far too quiet. When MixDome finds a part that other parts explain, it asks whether it is a bus.</p>
+  <p>Each part is shown where the mix puts it: after its fader, pan and width, the buses it goes through and the effects on its way to the master, such as an EQ or a widener. MixDome works this out by comparing the parts with the mix, without reading the host's routing. For about the first second it shows a part as it sounds on its own track and marks it "own". The figure in the top bar says how much of the mix the Nodes explain; the rest is sound from no Node, such as a track without one, noise, or a modulated reverb or doubler.</p>
+  <p>A part's details also give its confidence: how far its numbers stand on the mix itself. It is lower when little of the part's sound reaches the mix, or when another part sounds nearly the same, such as a double or a second microphone on the same instrument. Then the details name that part: the level of the two together is sure, how it splits between them less so.</p>
+  <p>Put a Node last on every track you want on the stage, and the Stage first on the master, before any compressor, limiter or tape effect, or first on the premaster bus that has them. To see the parts as heard after that processing, put one more Node last on the master, after everything, and set it to <b>After master</b>: the Stage then carries each part through what the processing does to the mix. The parts are then shown a moment late, by the processing's delay (about a third of a second in REAPER after a mastering chain). The top bar names the point the stage shows: as heard, after the master's processing; before the master's processing; or after processing the Stage cannot follow, when a compressor, limiter or tape after the Nodes moves the levels in a way it cannot follow. A Node on a bus or a group track should be marked as a bus (click it, then Bus), or the parts that go through it read far too quiet. When MixDome finds a part that other parts explain, it asks whether it is a bus; when it finds a Node that holds the whole mix, whether it is After master.</p>
+  <p>A part is drawn in full only when its numbers are sure: it has been measured for a few seconds and holds steady, its confidence is high, the Nodes explain nearly all of the mix where it sounds, and nothing after the Nodes moves the levels in a way the Stage cannot follow. Otherwise it is drawn faint and marked "measuring" or "less sure", and its details say why; its numbers are still there, marked less sure. After the Stage starts or is moved, parts are measuring for a few seconds. After it is moved back before processing it had been placed after, they can stay less sure for about 40 seconds of playing.</p>
   <p>Hearing follows the loudness model of Moore and Glasberg, the one behind ISO 532-2. The height is where the part's own sound sits; what the rest of the mix covers does not move it. Click a part, or point at one, for its loudness in sones (the unit of loudness: 2 sones sound twice as loud as 1), its loudness by octave, and what covers it: by octave, how far it stands over or under the threshold the rest of the mix sets (masking by Moore, Glasberg and Baer), grey where it is under; whether it is heard out; and which parts cover it most. Heard out compares its level with where the average listener stops picking an instrument out of a mix, from a test of 656 listeners (Hake and others 2023): 0 dB is that point, and people differ from it by several dB either way. What goes with the part in the mix, such as its other microphones, its doubles and the buses it goes through, is heard with it, never as covering it; each moment counts as much as the part is loud in it, so a drum is judged at its hits. Until a part is estimated its height and loudness are as on its own track. In Hearing, the part selected or under the mouse also shows a thin upright bar over the middle half of its loudness.</p>
   <p>Click a part, on the stage or in the list, for its numbers and to rename it, colour it, mark it as a part, a bus or a return, or hide it. A double-click on a name in the list also renames it. These settings are saved with the project, in each part's Node; the host's undo does not undo them.</p>
   <p>Under Settings, Response sets how fast the parts follow the music. Normal uses the last half second for left, right and width, and the last second for height and level; Fast halves these times and Slow doubles them. Listening sets how loud you listen, which changes what Hearing hears. Hide under leaves out parts that are far under the loudest one, such as noise floors and bleed. Theme chooses dark or light colours, or follows Windows. These settings, the panel and the key are kept on this computer, not in the project.</p>

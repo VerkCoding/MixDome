@@ -100,6 +100,8 @@ void writeScenes (int parts)
         s.stepMicros = 150.0 + 20.0 * std::sin (t);
         s.stepMicrosMean = 150.0;
         s.parts = static_cast<uint32_t> (parts + 1);
+        s.unexplained = static_cast<float> (0.06 + 0.04 * std::sin (t * 0.2));
+        s.shift = 0.02f;
         ScenePart& m = s.part[0];
         m = ScenePart {};
         m.slot = 0;
@@ -123,6 +125,10 @@ void writeScenes (int parts)
             p.lagPeak = 30.0f;
             p.hops = 25;
             p.frames = 23;
+            // the first two share their sound, each naming the other
+            const bool pair = parts >= 2 && i <= 2;
+            p.confidence = pair ? 0.5f : 0.97f;
+            p.sharesWith = pair ? static_cast<uint32_t> (3 - i) : kSceneNoSlot;
         }
         writeScene (link->scene (), s, sceneMicros ());
         std::this_thread::sleep_for (std::chrono::milliseconds (50));

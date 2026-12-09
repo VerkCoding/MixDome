@@ -27,8 +27,17 @@
 //     for none, and each scene carries what covers it (m): per octave band how far it stands over
 //     or under the threshold the rest of the mix sets, how far its level stands over where the
 //     average listener picks an instrument out of a mix, and the parts that cover it most;
-//   - the top bar shows how much of the mix the parts explain (stage_map.mixFit), and a notice
-//     when it stays low, the usual sign of processing after the Stage.
+//   - the top bar shows how much of the mix the Nodes explain (each scene's x, the share no Node
+//     explains), and a notice when it stays low: sound from no Node (a track without one, noise,
+//     an effect that changes over time);
+//   - a part's details give its confidence (how far its numbers stand on the mix itself) and,
+//     when the split between it and another part is in doubt, that part;
+//   - the top bar names the point the figures are measured at: before the master's processing
+//     (the Stage's own mix), as heard after it (a Node last on the master set to After master,
+//     the tap), or after processing the Stage cannot follow (the analysis's detector); a part is
+//     drawn as sure only when the analysis says so, else faint, its details giving the reasons
+//     and Hearing's octave bands where its level is less sure; the notice names the detector's
+//     cause; a Node that holds the whole mix is asked about (After master, bus or part).
 // In a plain browser (no plug-in) the page waits; window.mixdome.scene can be called by hand.
 
 import * as THREE from "./vendor/three/three.module.min.js";
@@ -46,9 +55,12 @@ const PALETTES = {
 };
 let PALETTE = document.documentElement.dataset.theme === "light" ? PALETTES.light : PALETTES.dark;
 const F_STAGE = 1, F_RUNNING = 2, F_SILENT = 4, F_LAG = 8, F_FREE = 16, F_EST = 32, F_FOUNDBUS = 64, F_INSOLVE = 128, F_OFFLINE = 256;
+const F_TAP = 512, F_LOOKSAFTER = 1024, F_SURE = 2048;
 const M_READY = 1, M_NOPLACE = 2, NO_VALUE = -1000; // the masking's flags, and a value it does not have
 const FADE_DB = 18;  // how far back a silent part moves while it fades
 const FADE_TAU = 0.45; // seconds: how fast it fades
+const UNSURE = 0.4;  // how strongly a part not drawn as sure is drawn, against a sure one
+const SURE_TAU = 0.6; // seconds: how fast it goes faint or comes back
 const call = (name, ...args) => { const f = window[name]; if (typeof f === "function") try { f(...args); } catch (e) {} };
 const store = {
   get: (k) => { try { return localStorage.getItem(k); } catch (e) { return null; } },
@@ -179,6 +191,9 @@ const sphereGeo = new THREE.SphereGeometry(1, 32, 20);
 const footGeo = new THREE.CircleGeometry(1, 32); footGeo.rotateX(-Math.PI / 2); // a part's mark on the floor
 const parts = new Map(); // by slot
 let loudestRel = 0, mixPart = null, lastScene = null, pendingAck = null, appliedNumber = null, sceneAt = 0;
+let tapMix = null; // the mix after the master's processing, from the tap in use (applyScene)
+// the mix the parts' levels are against: as heard after the master's processing with the tap, else the Stage's
+const mixShown = () => tapMix || mixPart;
 let masking = null; // what covers the focus, from the newest scene (applyScene)
 let threshold = 40;
 { const v = Number(store.get("mixdome-stage-floor")); if (v >= 20 && v <= 60) threshold = v; }
@@ -205,7 +220,7 @@ const allLabels = () => guides.map((g) => g.L).concat([...parts.values()].map((p
 // else "Node N" and the palette. A host colour that is a plain grey (Cubase gives its mixer's
 // grey to a track with no colour) counts as none.
 const H_NAME = 1, H_COLOUR = 2, S_NAME = 1, S_COLOUR = 2, S_ROLE = 4, S_HIDDEN = 8;
-const ROLES = ["part", "bus", "return"];
+const ROLES = ["part", "bus", "return", "after"];
 const labelsOf = new Map();
 const hex6 = (v) => "#" + (v & 0xffffff).toString(16).padStart(6, "0");
 function greyish(v) {
@@ -221,6 +236,11 @@ function hostColour(p) {
 function colourOf(p) { const l = labelsOf.get(p.slot); return l && (l.f & S_COLOUR) ? hex6(l.c) : hostColour(p); }
 function roleOf(p) { const l = labelsOf.get(p.slot); return l && (l.f & S_ROLE) ? ROLES[l.r] || "part" : "part"; }
 function hiddenByUser(p) { const l = labelsOf.get(p.slot); return !!(l && (l.f & S_HIDDEN) && l.h); }
+// a Node after the master's processing: the mix as heard, never a part (not drawn, not counted)
+const isAfter = (p) => p.tap || roleOf(p) === "after";
+// drawn faint: a part (or a return) the analysis does not give as sure; a bus is drawn as on its
+// own track, as its outline says
+const unsure = (p) => !!p.tgt && !p.tgt.isSure && roleOf(p) !== "bus" && !isAfter(p);
 // a part's look follows its labels: colour, and an outline for a bus or a return
 function dress(p) {
   const col = colourOf(p), outline = roleOf(p) !== "part";
@@ -254,7 +274,7 @@ function newPart(slot) {
   const drop = new THREE.Line(dropGeo, new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0.3 }));
   drop.frustumCulled = false; // its points move every frame; its bounds are never worked out
   for (const o of [mesh, foot, drop]) { o.visible = false; scene.add(o); }
-  const p = { slot, mesh, foot, drop, L: label("lbl"), color: null, lit: null, cur: null, tgt: null, last: null, fade: 1, show: false };
+  const p = { slot, mesh, foot, drop, L: label("lbl"), color: null, lit: null, cur: null, tgt: null, last: null, fade: 1, sureK: UNSURE, show: false };
   mesh.userData.p = p;
   dress(p);
   return p;
@@ -271,18 +291,25 @@ function dropPart(p) {
 // A scene from the plug-in: p, [slot, flags, x, y (Hz), z (dB against the mix), width (%), lag,
 // lag peak, offset, and the same four Estimated, and the fit; then Hearing's: the centre of the
 // part's loudness (Hz, 0 for none), where a quarter and three quarters of it lie below, its
-// loudness (sones) and that by octave band, 31.5 Hz to 16 kHz] for each part, slot 0 the mix
-// itself. The Own values when the part is not Estimated (F_EST), the Estimated ones when it is;
+// loudness (sones) and that by octave band, 31.5 Hz to 16 kHz; its confidence, 0 to 1, the
+// slot of the part it shares its sound with, -1 for none, why it is not drawn as sure (0 when it
+// is, F_SURE; stage_map.reasonsOf) and its sure bands (bit b: the analysis's band b)] for each
+// part, slot 0 the mix itself, and the tap (F_TAP) the mix after the master's processing. The Own values when the part is not Estimated (F_EST), the Estimated ones when it is;
 // Hearing's at its level in the mix when Estimated, else as its track sends it. m, the masking of
 // the focus: [slot (-1 none), flags, heard out (dB), the octave bands' margins (dB), [[slot,
 // share, 1 when much of its sound goes with the focus] of the parts covering it most]], NO_VALUE
-// where there is none.
+// where there is none. x: the share of the mix no Node explains, 0 to 1 (-1: none yet); sh: the
+// size of the mix's time shift, samples; t: the tap's slot (-1: none); d: the detector's cause
+// (stage_map's CAUSE_), ev its evidence; ad: the share of the sound after the master's
+// processing its gains do not explain (saturation, noise), ab the same per analysis band, and mv
+// how fast the processing moves its gain per band (dB from frame to frame).
 // null: no Stage holds the session's stage (a second Stage's window whose first was removed):
 // the stage empties and the window waits for one.
 function applyScene(s) {
   if (!s) {
     lastScene = null;
     mixPart = null;
+    tapMix = null;
     masking = null;
     for (const p of parts.values()) dropPart(p);
     parts.clear();
@@ -291,6 +318,7 @@ function applyScene(s) {
     renderList();
     renderState();
     showMix();
+    showPoint();
     showMatch();
     showCost();
     return;
@@ -299,37 +327,50 @@ function applyScene(s) {
   sceneAt = performance.now();
   const seen = new Set();
   mixPart = null;
+  tapMix = null;
   for (const a of s.p || []) {
-    const [slot, flags, x, hz, z, width, lag, peak, offset, ex, ey, ez, ew, fit, hy, hyLo, hyHi, sone, oct] = a;
+    const [slot, flags, x, hz, z, width, lag, peak, offset, ex, ey, ez, ew, fit, hy, hyLo, hyHi, sone, oct, conf, shares, why, sureBands] = a;
     const hear = typeof hy === "number" ? { hz: hy, lo: hyLo, hi: hyHi, sone, oct: oct || [], inMix: (flags & F_EST) !== 0 } : null;
     if (flags & F_STAGE) { mixPart = { x, hz, width, flags, hear }; continue; }
     seen.add(slot);
     let p = parts.get(slot);
     if (!p) { p = newPart(slot); parts.set(slot, p); }
     const quiet = (flags & F_SILENT) !== 0 || (flags & F_RUNNING) === 0;
-    p.debug = { flags, lag, peak, offset, fit, own: { x, hz, z, width } };
+    p.debug = { flags, lag, peak, offset, fit, why, sureBands, own: { x, hz, z, width } };
     p.est = (flags & F_EST) !== 0;
     p.foundBus = (flags & F_FOUNDBUS) !== 0;
+    p.looksAfter = (flags & F_LOOKSAFTER) !== 0;
+    p.tap = (flags & F_TAP) !== 0;
+    // the tap in use: the mix as heard, its own numbers (its level against the Stage's mix)
+    if (p.tap && !quiet) tapMix = { x, hz, z, width, flags, hear };
     if (quiet) {
       // silent, or its Node no longer runs: it moves back from where it was last heard and fades
       p.tgt = p.last ? Object.assign({}, p.last, { fading: true, hz: height === "hearing" ? p.last.heardHz : p.last.sigHz }) : null;
       continue;
     }
     // the height by the switch: Hearing's centre, or (before its first, or with nothing of it
-    // heard) the last it had, else Signal's; the fit kept with the values: a part gone silent
-    // keeps the one it had when last heard (the scene's own is 0 then, with nothing of it in the window)
+    // heard) the last it had, else Signal's; the fit, the confidence and the part it shares its
+    // sound with kept with the values: a part gone silent keeps the ones it had when last heard
+    // (the scene's own fit is 0 then, with nothing of it in the window)
     const sigHz = p.est ? ey : hz;
     if (hear && hear.hz > 0) p.lastHeardHz = hear.hz;
     const heardHz = p.lastHeardHz || sigHz;
     const shown = height === "hearing" ? heardHz : sigHz;
-    p.tgt = p.est ? { az: ex, hz: shown, sigHz, heardHz, hear, rel: ez, width: ew, corr: M.corrOfWidth(ew), fading: false, est: true, fit }
-      : { az: x, hz: shown, sigHz, heardHz, hear, rel: z, width, corr: M.corrOfWidth(width), fading: false, est: false };
+    // how sure: the analysis's word (F_SURE), why not (its reasons) and its sure bands, kept with
+    // the values as the confidence is; the point they were measured at with them (through the tap
+    // whenever it is in use, the detector on or not: stage_map.partPointOf)
+    const confidence = typeof conf === "number" && conf > 0 ? conf : null, with_ = typeof shares === "number" && shares >= 0 ? shares : null;
+    const isSure = (flags & F_SURE) !== 0, reasons = p.est ? M.reasonsOf(why | 0, s.d) : [];
+    const point = M.partPointOf(s.t);
+    p.tgt = p.est ? { az: ex, hz: shown, sigHz, heardHz, hear, rel: ez, width: ew, corr: M.corrOfWidth(ew), fading: false, est: true, fit, conf: confidence, with: with_,
+        isSure, reasons, sureBands: sureBands | 0, point }
+      : { az: x, hz: shown, sigHz, heardHz, hear, rel: z, width, corr: M.corrOfWidth(width), fading: false, est: false, isSure: false, reasons: [], sureBands: 0, point };
     p.last = p.tgt;
   }
   for (const [slot, p] of parts) if (!seen.has(slot)) { dropPart(p); parts.delete(slot); } // its Node was removed
   masking = Array.isArray(s.m) ? { slot: s.m[0], flags: s.m[1], heardOut: s.m[2], margins: s.m[3] || [], covers: s.m[4] || [] } : null;
   loudestRel = -Infinity;
-  for (const p of parts.values()) if (p.tgt && !p.tgt.fading && !hiddenByUser(p)) loudestRel = Math.max(loudestRel, p.tgt.rel);
+  for (const p of parts.values()) if (p.tgt && !p.tgt.fading && !hiddenByUser(p) && !isAfter(p)) loudestRel = Math.max(loudestRel, p.tgt.rel);
   if (loudestRel === -Infinity) loudestRel = 0;
   appliedNumber = s.n;
   appliedHeight = height;
@@ -337,6 +378,7 @@ function applyScene(s) {
   pendingAck = s.n; // answered after the next screen frame is drawn
   renderState();
   showMix();
+  showPoint();
   showMatch();
   showCost();
   if (detailed()) showDetail(detailed());
@@ -344,13 +386,28 @@ function applyScene(s) {
 }
 
 // What a part's look does not say by itself: [short mark, why]
+// Why a part is drawn faint, by stage_map.reasonsOf's names: [its mark, why]
+const REASONS = {
+  measuring: ["measuring", "the analysis is still settling on it (it began, the Node after the master's processing came, its level is moving, " +
+    "or the mix showed a sign of processing the Stage cannot follow in the last seconds): drawn faint until its level holds within 0.5 dB for 2 s"],
+  processing: ["less sure", "processing after the Nodes moves the parts' levels in a way the Stage cannot follow, such as a compressor, limiter or tape after them; a reverb or delay return without a Node can look the same"],
+  nonode: ["less sure", "much of the mix comes from no Node, and the analysis may take some of it for this part"],
+  unfollowed: ["less sure", "the mix holds level changes or sound the Stage does not follow"],
+  shared: ["less sure", "another part sounds nearly the same, so its numbers lean on what a mix usually is more than on its sound"],
+  unexplained: ["less sure", "the Nodes explain under 95 % of the mix where it sounds (the figure below): sound from no Node there, " +
+    "or the analysis has not yet fitted it, as with two parts of nearly the same sound that begin together"],
+  quiet: ["less sure", "much of it lies where the rest of the mix is far louder, so its level there cannot be read well"],
+};
 function marks(p) {
   const t = p.tgt, m = [];
   if (!t) return m;
   if (roleOf(p) === "bus") m.push(["bus", "marked as a bus: it carries other parts, drawn as an outline"]);
   if (roleOf(p) === "return") m.push(["return", "marked as a return (an effect's return): drawn as an outline"]);
-  if (p.foundBus && roleOf(p) === "part") m.push(["bus?", "other parts explain all of it: it seems to carry them. Click it to say which it is"]);
-  if (!t.est && roleOf(p) !== "bus" && !p.foundBus) m.push(["own", "not estimated yet: drawn as it sounds on its own track, before its fader and pan"]);
+  if (isAfter(p)) m.push(["after", "set as after the master's processing: the mix as heard, not a part, so not drawn"]);
+  if (p.looksAfter && roleOf(p) === "part") m.push(["mix?", "it holds the whole mix, as a Node last on the master would. Click it to say what it is"]);
+  else if (p.foundBus && roleOf(p) === "part") m.push(["bus?", "other parts explain all of it: it seems to carry them. Click it to say which it is"]);
+  if (!t.est && roleOf(p) !== "bus" && !isAfter(p) && !p.foundBus && !p.looksAfter) m.push(["own", "not estimated yet: drawn faint, as it sounds on its own track, before its fader and pan"]);
+  if (t.est && !t.isSure && !isAfter(p)) for (const r of t.reasons) if (REASONS[r]) m.push(REASONS[r]);
   if (t.fading) m.push(["silent", "nothing heard from it now: it moves back and fades away"]);
   if (t.corr !== null && t.corr < 0) m.push(["anti-phase", "its left and right are out of phase: heard wider than the speakers, and they cancel in mono"]);
   if (p.debug && (p.debug.flags & F_FREE)) m.push(["own clock", "its host's play position does not follow the audio (a play rate other than 1): it counts on its own, and is left out of lining up with the mix"]);
@@ -399,7 +456,8 @@ function update(dt) {
     const c = p.cur;
     c.az = k(c.az, t.az); c.dist = k(c.dist, dist); c.y = k(c.y, y); c.r = k(c.r, r); c.across = k(c.across, across);
     p.fade = t.fading ? p.fade * Math.exp(-dt / FADE_TAU) : Math.min(1, p.fade + dt / FADE_TAU);
-    p.show = p.fade > 0.03 && !M.belowFloor(t.rel, loudestRel, threshold) && !hiddenByUser(p);
+    p.sureK = M.ease(p.sureK, unsure(p) ? UNSURE : 1, dt, SURE_TAU);
+    p.show = p.fade > 0.03 && !M.belowFloor(t.rel, loudestRel, threshold) && !hiddenByUser(p) && !isAfter(p);
     p.mesh.visible = p.foot.visible = p.drop.visible = p.show;
     if (!p.show) continue;
     const pos = at(c.az, c.dist, c.y), turn = -c.az * Math.PI / 180;
@@ -410,18 +468,19 @@ function update(dt) {
     p.mesh.rotation.set(0, turn, 0);
     // a wide part is drawn thinner, like a veil, so that it does not cover the parts inside it
     const veil = lit ? 1 : Math.min(1, Math.max(0.45, Math.sqrt(c.r / c.across)));
-    p.mesh.material.opacity = (0.3 + 0.62 * w) * veil * p.fade;
+    // a part not drawn as sure is faint, even while lit: its details say why
+    p.mesh.material.opacity = (0.3 + 0.62 * w) * veil * p.fade * p.sureK;
     if (lit !== p.lit) { p.lit = lit; p.mesh.material.emissive.copy(lit ? glow.set(p.color).multiplyScalar(0.4) : glow.setRGB(0, 0, 0)); }
     p.foot.position.set(pos.x, 0.008, pos.z);
     p.foot.rotation.set(0, turn, 0);
     p.foot.scale.set(c.across, 1, c.r);
-    p.foot.material.opacity = (lit ? 0.45 : 0.1 * w) * p.fade;
+    p.foot.material.opacity = (lit ? 0.45 : 0.1 * w) * p.fade * p.sureK;
     const d = p.drop.geometry.attributes.position;
     d.setXYZ(0, pos.x, 0, pos.z); d.setXYZ(1, pos.x, Math.max(0, pos.y - c.r), pos.z); d.needsUpdate = true;
-    p.drop.material.opacity = (lit ? 0.7 : 0.16 * w) * p.fade;
+    p.drop.material.opacity = (lit ? 0.7 : 0.16 * w) * p.fade * p.sureK;
   }
   showSpread(dt);
-  const hidden = [...parts.values()].filter((p) => p.tgt && !p.tgt.fading && !p.show && !hiddenByUser(p)).length;
+  const hidden = [...parts.values()].filter((p) => p.tgt && !p.tgt.fading && !p.show && !hiddenByUser(p) && !isAfter(p)).length;
   if (hidden !== hiddenShown) {
     hiddenShown = hidden;
     $("floorn").textContent = hidden ? `Now ${hidden} part${hidden === 1 ? " is" : "s are"} not drawn.` : "";
@@ -441,7 +500,7 @@ function rank(p) { return p === selected ? 1e9 : p === hovered || p === pointed 
 // the one mark a label carries; the rest are in the part's details
 function labelMark(p) {
   const m = marks(p).map(([s]) => s);
-  for (const s of ["bus", "return", "bus?", "silent", "anti-phase", "own"]) if (m.includes(s)) return s;
+  for (const s of ["bus", "return", "mix?", "bus?", "silent", "anti-phase", "own", "measuring", "less sure"]) if (m.includes(s)) return s;
   return "";
 }
 function labels() {
@@ -451,9 +510,10 @@ function labels() {
   for (const p of shown) {
     const L = p.L, mk = labelMark(p), lit = p === selected || p === hovered || p === pointed;
     const html = `<i style="background:${esc(p.color)}"></i><b>${esc(nameOf(p))}</b>` + (mk ? `<span class="mk">${esc(mk)}</span>` : "");
-    setLabel(L, html, "lbl" + (p.tgt && p.tgt.fading ? " fading" : "") + (lit ? " sel" : ""));
-    // a quieter part's label is fainter, as its shape is (in steps, so the style is seldom written)
-    const op = lit ? 1 : Math.round(10 * (0.45 + 0.55 * M.weightOf(p.tgt.rel, loudestRel))) / 10;
+    setLabel(L, html, "lbl" + (p.tgt && p.tgt.fading ? " fading" : "") + (unsure(p) ? " unsure" : "") + (lit ? " sel" : ""));
+    // a quieter part's label is fainter, as its shape is, and one not drawn as sure fainter still
+    // (in steps, so the style is seldom written)
+    const op = lit ? 1 : Math.round(10 * (0.45 + 0.55 * M.weightOf(p.tgt.rel, loudestRel)) * (unsure(p) ? 0.75 : 1)) / 10;
     if (op !== L.op) { L.el.style.opacity = String(op); L.op = op; }
     const c = onScreen(p.mesh.position);
     if (!c) continue;
@@ -543,66 +603,159 @@ const rendering = () => mixPart !== null && (mixPart.flags & F_OFFLINE) !== 0;
 const ownClock = () => mixPart !== null && (mixPart.flags & F_FREE) !== 0 && !rendering();
 function setText(el, text) { if (el.textContent !== text) el.textContent = text; }
 function setClass(el, cls) { if (el.className !== cls) el.className = cls; }
+// the parts heard now (the Node after the master's processing is the mix, not a part), and of
+// them those still being measured
+const heardNow = () => [...parts.values()].filter((p) => p.tgt && !p.tgt.fading && !isAfter(p));
+// (a part not estimated yet is measured too, unless it waits for the user's answer: a bus or the
+// mix after the master's processing, as the analysis finds it)
+const measuring = (p) => (p.tgt.est ? p.tgt.reasons.includes("measuring") : !p.foundBus && !p.looksAfter);
 function renderState() {
   const st = $("state");
   if (!lastScene) { setClass(st, "pill waiting"); setText(st, "Waiting for the Stage…"); return; }
   if (rendering()) { setClass(st, "pill idle"); setText(st, "The host is rendering"); return; }
-  const live = [...parts.values()].filter((p) => p.tgt && !p.tgt.fading).length;
-  setClass(st, `pill ${live ? "running" : "idle"}`);
-  setText(st, live ? `${live} part${live === 1 ? "" : "s"} heard` + (hiddenShown ? `, ${hiddenShown} not drawn` : "")
-    : parts.size ? "Nothing heard now" : "No Node yet");
+  const heard = heardNow(), live = heard.length;
+  const meas = ownClock() ? 0 : heard.filter((p) => roleOf(p) !== "bus" && measuring(p)).length;
+  const cls = `pill ${live ? "running" : "idle"}`;
+  const brief = live ? `${live} part${live === 1 ? "" : "s"} heard` : parts.size ? "Nothing heard now" : "No Node yet";
+  const whole = brief + (live && meas ? `, ${meas} measuring` : "") + (live && hiddenShown ? `, ${hiddenShown} not drawn` : "");
+  setClass(st, cls);
+  setText(st, whole);
+  const short = whole !== brief && st.scrollWidth > st.clientWidth + 1;
+  if (short) {
+    setText(st, brief);
+    setClass(st, `${cls} brief`);
+  }
+  st.title = (short ? `${whole}. ` : "") + (meas ? "Measuring: the analysis is still settling on these parts, so they are drawn faint. It takes about 4 s after a part begins, and 2 s after its level moves." : "");
 }
 // The line beside the status: what the host is doing when that matters, else the mix's own
-// numbers (class "nums": not shown beside the list, whose first row gives them)
+// numbers (class "nums": not shown beside the list, whose first row gives them), as heard after
+// the master's processing when the tap is in use
 function showMix() {
   const el = $("mix");
   if (rendering()) { setClass(el, "muted"); setText(el, "The stage comes back when the host plays again"); return; }
   if (ownClock()) { setClass(el, "muted"); setText(el, "The host plays at another rate: the mix cannot be lined up, parts shown as on their own tracks"); return; }
   setClass(el, "muted nums");
-  const c = mixCentre();
-  setText(el, mixPart && mixPart.hz > 0 ? `Mix: ${fmtAz(mixPart.x) === "centre" ? "centred" : fmtAz(mixPart.x)}, ${Math.round(mixPart.width)} % wide, ` +
+  const c = mixCentre(), m = mixShown();
+  setText(el, m && m.hz > 0 ? `Mix${tapMix ? " as heard" : ""}: ${fmtAz(m.x) === "centre" ? "centred" : fmtAz(m.x)}, ${Math.round(m.width)} % wide, ` +
     `${height === "hearing" ? "heard" : "spectral"} centre ${c > 0 ? fmtHz(c) : "-"}` : "");
 }
 // the mix's centre by the switch (0: none yet)
 function mixCentre() {
-  if (!mixPart) return 0;
-  return height === "hearing" ? (mixPart.hear && mixPart.hear.hz > 0 ? mixPart.hear.hz : 0) : mixPart.hz;
+  const m = mixShown();
+  if (!m) return 0;
+  return height === "hearing" ? (m.hear && m.hear.hz > 0 ? m.hear.hz : 0) : m.hz;
 }
-// How much of the mix the parts explain (stage_map.mixFit), eased over about a second; a notice
-// when it stays under 60 % for 6 s. Hidden is hidden until it has been back over 75 %.
-let fitShown = null, lowSince = null, noticeOff = false;
+// The point the figures are measured at (stage_map.pointOf), named in the top bar: before the
+// master's processing, as heard after it (the tap; its tooltip gives what the processing adds that
+// its gains do not explain), or after processing the Stage cannot follow. Where the bar has no room
+// for the whole name (a plug-in window about 1000 px wide), a short one, the whole in the tooltip.
+const POINT_NAMES = {
+  after: ["As heard, after the master's processing", "As heard"],
+  unfollowed: ["After processing the Stage cannot follow", "Processing not followed"],
+  before: ["Before the master's processing", "Before processing"],
+};
+const fmtShare = (v) => `${100 * v >= 9.95 ? (100 * v).toFixed(0) : (100 * v).toFixed(1)} %`;
+const fmtBand = (lo, hi) => `${lo >= 1000 ? `${(lo / 1000).toFixed(lo % 1000 ? 2 : 0)} kHz` : `${lo} Hz`} to ${hi >= 1000 ? `${(hi / 1000).toFixed(hi % 1000 ? 2 : 0)} kHz` : `${hi} Hz`}`;
+function showPoint() {
+  const el = $("point");
+  if (!lastScene || rendering() || ownClock()) { el.hidden = true; return; }
+  const pt = M.pointOf(lastScene.t, lastScene.d), ad = lastScene.ad;
+  el.hidden = false;
+  const [whole, brief] = POINT_NAMES[pt] || POINT_NAMES.before;
+  const cls = `chip ${pt === "after" ? "ok" : pt === "unfollowed" ? "warn" : "idle"}`;
+  setClass(el, cls);
+  setText(el, whole);
+  // short, it keeps its room, and the figure beside it gives way (index.html, header > #match)
+  const short = el.scrollWidth > el.clientWidth + 1;
+  if (short) {
+    setText(el, brief);
+    setClass(el, `${cls} brief`);
+  }
+  const bands = M.addedBands(lastScene.ab).map(([lo, hi, v]) => `${fmtBand(lo, hi)} ${fmtShare(v)}`);
+  el.title = (short ? `${whole}. ` : "") + (pt === "after"
+    ? "Each part as heard after the master's processing, measured through the Node last on the master set to After master." +
+      (typeof ad === "number" ? ` The processing adds ${fmtShare(ad)} of the sound after it that no gain explains (saturation, noise)` +
+        (bands.length ? `: ${bands.join(", ")}. A part's level in those bands may read a little low.` : ".") : "")
+    : pt === "unfollowed" ? processingText(tapInUse())
+    : "Each part as the Stage's mix has it, before any processing after the Stage. If a compressor, limiter or tape comes after the Stage, " +
+      "what you hear differs: put a MixDome Node last on the master and set it to After master to see the parts as heard.");
+}
+// What the detector's processing is and what to do, by whether the tap is in use: with it, the
+// master's processing is followed, so what the Stage cannot follow comes before the Stage (on a bus
+// after its Nodes); a reverb or delay return without a Node can look the same either way.
+const tapInUse = () => !!lastScene && typeof lastScene.t === "number" && lastScene.t >= 0;
+function processingText(tap) {
+  return tap
+    ? "Processing after the Nodes and before the Stage moves the parts' levels in a way the Stage cannot follow, such as a compressor or other dynamic processing " +
+      "on a bus after its Nodes. A reverb or delay return without a Node can look the same. The parts are drawn faint, as less sure. " +
+      "The master's own processing is followed, through the Node set to After master. If a return has no Node, put one last on it and mark it Return."
+    : "Processing after the Nodes moves the parts' levels in a way the Stage cannot follow, such as a compressor, limiter or tape after them, on the master or on a bus. " +
+      "A reverb or delay return without a Node can look the same. The parts are drawn faint, as less sure. If it is on the master, put the Stage first on the master, " +
+      "before it, and a Node last on the master set to After master: the parts are then shown as heard after it. If a return has no Node, put one last on it and mark it Return.";
+}
+// How much of the mix the Nodes explain (1 less the scene's x, from the estimate's last solve),
+// eased over about a second, while some part is heard. The notice names the cause the analysis
+// has evidence for: the detector's (processing after the Nodes, or sound from no Node), at once;
+// else a figure that stays under 60 % for 6 s while the parts are settled (none while most are
+// still being measured, which lowers the figure by itself: the chip says it is being measured
+// then). Hidden is hidden until its cause has gone: the detector quiet, or the figure back over 75 %.
+// Short of room, the chip takes a short form, the whole in its tooltip (index.html, header).
+let fitShown = null, lowSince = null, lowOff = false, causeOff = 0;
+const MATCH_TIP = $("match").title;
 function showMatch() {
   const chip = $("match");
-  const list = [];
-  for (const p of parts.values()) {
-    const t = p.tgt;
-    if (t && !t.fading && t.est && typeof t.fit === "number" && roleOf(p) !== "bus" && !hiddenByUser(p)) list.push({ rel: t.rel, fit: t.fit });
-  }
-  const f = !lastScene || rendering() || ownClock() ? null : M.mixFit(list);
-  if (f === null) { chip.hidden = true; fitShown = null; lowSince = null; showNotice(null); return; }
+  const heard = heardNow();
+  const f = !heard.length || rendering() || ownClock() ? null : M.explainedOf(lastScene ? lastScene.x : undefined);
+  const cause = lastScene && !rendering() && !ownClock() && heard.length ? lastScene.d | 0 : M.CAUSE_QUIET;
+  if (cause === M.CAUSE_QUIET) causeOff = 0;
+  if (f === null) { chip.hidden = true; fitShown = null; lowSince = null; showNotice(cause !== causeOff ? cause : M.CAUSE_QUIET, null); return; }
   fitShown = fitShown === null ? f : fitShown + (f - fitShown) * 0.05;
   const pct = Math.round(100 * fitShown);
-  chip.hidden = false;
-  setText(chip, `${pct} % explained`);
-  setClass(chip, `chip ${pct >= 85 ? "ok" : pct >= 60 ? "warn" : "bad"}`);
   const now = performance.now();
-  if (fitShown < 0.6) { if (lowSince === null) lowSince = now; }
-  else { lowSince = null; if (fitShown > 0.75) noticeOff = false; }
-  showNotice(lowSince !== null && now - lowSince > 6000 && !noticeOff ? pct : null);
+  const settling = heard.filter((p) => roleOf(p) !== "bus" && measuring(p)).length * 2 > heard.length;
+  chip.hidden = false;
+  const [whole, brief, cls] = settling ? ["Explained by the Nodes: measuring", "Measuring", "chip idle"]
+    : [`${pct} % explained by the Nodes`, `${pct} % explained`, `chip ${pct >= 85 ? "ok" : pct >= 60 ? "warn" : "bad"}`];
+  setClass(chip, cls);
+  setText(chip, whole);
+  const short = chip.scrollWidth > chip.clientWidth + 1;
+  if (short) {
+    setText(chip, brief);
+    setClass(chip, `${cls} brief`);
+  }
+  chip.title = (short ? `${whole}. ` : "") + (settling ? "Most parts heard are still being measured, which lowers the figure by itself: it is shown once they are settled. " : "") + MATCH_TIP;
+  if (fitShown < 0.6 && !settling) { if (lowSince === null) lowSince = now; }
+  else { lowSince = null; if (fitShown > 0.75) lowOff = false; }
+  // the low figure's notice only while the detector is quiet: its notice, shown or hidden, says more
+  showNotice(cause !== causeOff ? cause : M.CAUSE_QUIET, cause === M.CAUSE_QUIET && lowSince !== null && now - lowSince > 6000 && !lowOff ? pct : null);
 }
-function showNotice(pct) {
+let noticeShown = null; // what the notice shows: a detector cause, or "low"
+function showNotice(cause, pct) {
   const el = $("banner");
-  if (pct === null) { el.hidden = true; return; }
-  setText($("bannertext"), `The parts explain only ${pct} % of the mix. If a compressor, limiter or tape effect comes after the Stage, move the Stage before it. Tracks without a Node lower this figure too.`);
+  noticeShown = cause !== M.CAUSE_QUIET ? cause : pct !== null ? "low" : null;
+  if (noticeShown === null) { el.hidden = true; return; }
+  setText($("bannertext"), cause === M.CAUSE_PROCESSING ? processingText(tapInUse())
+    : cause === M.CAUSE_NO_NODE
+    ? "Much of the mix comes from no Node: a track without one, noise, or an effect that changes over time, such as a modulated reverb or a doubler. " +
+      "The parts are drawn faint, as less sure. Put a Node last on each track you want on the stage."
+    : `The Nodes explain only ${pct} % of the mix. The rest is sound from no Node: a track without one, noise, or an effect that changes over time, such as a modulated reverb or a doubler. Put a Node last on each track you want on the stage. ` +
+      "Parts the analysis has not yet fitted read low too, for a while after they begin: two parts of nearly the same sound that begin together can take 20 s or more.");
   el.hidden = false;
 }
-$("bannerx").addEventListener("click", () => { noticeOff = true; $("banner").hidden = true; });
+$("bannerx").addEventListener("click", () => {
+  if (noticeShown === "low") lowOff = true;
+  else if (noticeShown !== null) causeOff = noticeShown;
+  $("banner").hidden = true;
+});
 function quantile(v, q) { const s = v.slice().sort((a, b) => a - b); return s.length ? s[Math.min(s.length - 1, Math.floor(s.length * q))] : 0; }
 function showCost() {
   const el = $("cost");
   if (!lastScene || !dev) { el.hidden = true; return; }
   el.hidden = false;
-  setText(el, `analysis ${Math.round(lastScene.us || 0)} µs a step · page ${quantile(works, 0.5).toFixed(1)} ms a frame`);
+  const mv = Array.isArray(lastScene.mv) && lastScene.t >= 0 ? ` · the master's processing moves its gain up to ${Math.max(...lastScene.mv).toFixed(2)} dB a frame` : "";
+  setText(el, `analysis ${Math.round(lastScene.us || 0)} µs a step · the mix's time shift ${typeof lastScene.sh === "number" ? lastScene.sh.toFixed(2) : "-"} samples rms` +
+    ` · detector ${typeof lastScene.ev === "number" ? lastScene.ev.toExponential(1) : "-"}${["", " (processing)", " (no Node)"][lastScene.d | 0] || ""}${mv}` +
+    ` · page ${quantile(works, 0.5).toFixed(1)} ms a frame`);
 }
 function setDev(on) {
   dev = on;
@@ -624,7 +777,7 @@ const fmtSigned = (v) => `${v > 0.05 ? "+" : v < -0.05 ? "\u2212" : ""}${Math.ab
 const maskingOf = (p) => masking && masking.slot === p.slot ? masking : null;
 function heardOutText(p) {
   const m = maskingOf(p), t = p.tgt;
-  if (!t || t.fading) return "-";
+  if (!t || t.fading || isAfter(p)) return "-";
   if (!m || !(m.flags & M_READY)) return "\u2026";
   return m.heardOut === NO_VALUE ? "never" : `${fmtSigned(m.heardOut)} dB`;
 }
@@ -632,20 +785,28 @@ function hearing(p) {
   const t = p.tgt, h = t && t.hear;
   if (!h || !(h.sone > 0)) return "";
   const then = t.fading ? " when last heard" : "";
-  const m = !t.fading ? maskingOf(p) : null, ready = !!(m && (m.flags & M_READY));
+  const m = !t.fading && !isAfter(p) ? maskingOf(p) : null, ready = !!(m && (m.flags & M_READY));
   const most = Math.max(...h.oct, 1e-9);
   const cols = OCTAVE_NAMES.map((name, b) => {
     const a = h.oct[b] || 0, g = ready ? m.margins[b] : NO_VALUE, has = ready && g !== NO_VALUE && a > 0;
     const state = !has ? "" : M.coverState(g);
+    // an Estimated part's level in the band: less sure where the analysis does not give its band as sure
+    const uns = t.est && a > 0 && !M.octaveSure(t.sureBands, b);
     const tip = (a > 0 ? `${OCTAVE_HZ[b]} band: ${a >= 0.05 ? fmtSone(a) : "under 0.05 sone"}` : `${OCTAVE_HZ[b]} band: nothing`) +
-      (has ? `, ${Math.abs(g).toFixed(0)} dB ${g >= 0 ? "over" : "under"} the threshold the rest of the mix sets` : "");
-    return `<div class="oc" title="${esc(tip)}"><div class="ob"><i class="oh${state ? " " + state : ""}" style="height:${(100 * a / most).toFixed(1)}%;background:${esc(p.color)}"></i></div>` +
+      (has ? `, ${Math.abs(g).toFixed(0)} dB ${g >= 0 ? "over" : "under"} the threshold the rest of the mix sets` : "") +
+      (uns ? ". Its level here is less sure: it lies far under the rest of the mix here" : "");
+    return `<div class="oc${uns ? " uns" : ""}" title="${esc(tip)}"><div class="ob"><i class="oh${state ? " " + state : ""}" style="height:${(100 * a / most).toFixed(1)}%;background:${esc(p.color)}"></i></div>` +
       `<span>${name}</span>${ready ? `<span class="mg${state ? " " + state : ""}">${has ? fmtSigned(g) : ""}</span>` : ""}</div>`;
   }).join("");
-  const where = `Loudness ${fmtSone(h.sone)}${t.est ? " at its level in the mix" : ", as on its own track"}${then}. Half of it lies between ${fmtHz(h.lo)} and ${fmtHz(h.hi)}.`;
+  // where it is heard from: the point its values were measured at, and the listening level assumed
+  const at = isAfter(p) ? ", the mix as heard after the master's processing" : !t.est ? ", as on its own track"
+    : t.point === "after" ? (t.isSure ? " at its level as heard, after the master's processing" : " at its level as heard, after the master's processing, less sure (below)")
+    : " at its level at the Stage, before the master's processing";
+  const where = `Loudness ${fmtSone(h.sone)}${at}${then}, at the ${listening} listening level. Half of it lies between ${fmtHz(h.lo)} and ${fmtHz(h.hi)}.` +
+    (t.est && t.point !== "after" ? " With a limiter or other gain after the Stage, set Listening to how loud you hear the mix." : "");
   return `<div class="hear"><div class="note">${esc(where)}</div>` +
     `<div class="oct" aria-label="Loudness by octave band${ready ? ", and how far each stands over or under what the rest of the mix covers (dB)" : ""}">${cols}</div>` +
-    covering(p, m) + `</div>`;
+    (isAfter(p) ? "" : covering(p, m)) + `</div>`;
 }
 // What covers it: heard out, and the parts covering it most
 function covering(p, m) {
@@ -660,6 +821,29 @@ function covering(p, m) {
   const by = names.length ? `Covered most by ${names.join(", ")}.` : "No single part covers much of it: what does is spread over many.";
   return `<div class="note" title="From a test of 656 listeners (Hake and others 2023, the musical scene analysis test): 0 dB is where the average one stops picking an instrument out of a mix; people differ from it by several dB either way">${esc(out)}</div>` +
     `<div class="note" title="Of what covers it where the rest of the mix takes most of its loudness, the share each part makes. What goes with it in the mix (its other microphones, its doubles, the buses it goes through) is heard with it, never as covering it; a part that is partly the same sound (another microphone of the same instrument, or one its bleed fills) covers it only with the rest of its sound">${esc(by)}</div>`;
+}
+// The confidence (the analysis's: how far its answer for the part stands on the data rather than
+// on what it is pulled toward), and the part it shares its sound with when the split between the
+// two is in doubt (the analysis names one from a doubt of 0.1).
+const SURE_TIP = "How far its numbers stand on the mix itself. Lower when another part sounds nearly the same, or when little of its sound reaches the mix: " +
+  "there the analysis leans on what a mix usually is (a fader, a pan and the same chain for every part) rather than on the sound.";
+function sharing(p) {
+  const t = p.tgt, q = t && t.est && t.with !== null && t.with !== undefined ? parts.get(t.with) : null;
+  if (!q || q === p) return "";
+  return `<div class="note" title="Parts that sound nearly the same, such as a double, a copy or two microphones on one instrument, are told apart only by the little that differs between them">` +
+    `Shares its sound with <b>${esc(nameOf(q))}</b>: the two sound nearly the same in the mix, so how the level splits between them is less sure than their level together.</div>`;
+}
+// A Node set as after the master's processing: the mix as heard, in use or not (another is, or it
+// is not heard yet)
+function afterNote(p) {
+  if (p.tap) {
+    const ad = lastScene ? lastScene.ad : null, bands = M.addedBands(lastScene ? lastScene.ab : null).map(([lo, hi, v]) => `${fmtBand(lo, hi)} ${fmtShare(v)}`);
+    return "After the master's processing: the mix as heard, not a part. The stage shows every part as heard after it; its numbers here are the mix's as heard, its level against the mix at the Stage." +
+      (typeof ad === "number" ? ` Added by the master's processing (sound no gain explains: saturation, noise): ${fmtShare(ad)}${bands.length ? `, most at ${bands.join(", ")}` : ""}.` : "");
+  }
+  const other = lastScene && lastScene.t >= 0 ? parts.get(lastScene.t) : null;
+  return other && other !== p ? `Set as after the master's processing, but not in use: ${nameOf(other)} is. Only one Node is used as that.`
+    : "Set as after the master's processing, not in use yet: it is used once it is heard with the mix. It must be last on the master, after every compressor, limiter or tape.";
 }
 // the part whose details are shown: a row of the list under the mouse, else a part under it on the
 // stage, else the selected one; the analysis works out what covers that one (mixdomeFocus)
@@ -677,20 +861,27 @@ function showDetail(p, labelsChanged = false) {
     if (!p.tgt) num.innerHTML = head + `<p class="hint" style="margin-top:6px">Not heard yet.</p>`;
     else {
       const t = p.tgt, w = M.widthPct(t.corr), d = p.debug || {}, then = t.fading ? ` <small>last heard</small>` : "";
+      // values the analysis does not give as sure say so where they stand (the marks below say why)
+      const less = unsure(p) && !t.fading ? ` <small>${!t.est ? "own" : measuring(p) ? "measuring" : "less sure"}</small>` : "";
       num.innerHTML = head + `<dl class="facts">
-        <div><dt>Heard at</dt><dd>${fmtAz(t.az)}${then}</dd></div>
-        <div><dt>Width</dt><dd>${w === null ? "-" : `${w} %`}</dd></div>
-        <div><dt>Level in the mix</dt><dd>${fmtDb(t.rel)} dB${then}</dd></div>
+        <div><dt>Heard at</dt><dd>${fmtAz(t.az)}${then}${less}</dd></div>
+        <div><dt>Width</dt><dd>${w === null ? "-" : `${w} %`}${less}</dd></div>
+        <div><dt>Level in the mix</dt><dd>${fmtDb(t.rel)} dB${then}${less}</dd></div>
         <div title="How far its level stands over where the average listener stops picking an instrument out of a mix"><dt>Heard out</dt><dd>${heardOutText(p)}</dd></div>
         <div><dt>Heard centre</dt><dd>${t.hear && t.hear.hz > 0 ? fmtHz(t.hear.hz) : "-"}</dd></div>
-        <div><dt>Spectral centre</dt><dd>${t.sigHz > 0 ? fmtHz(t.sigHz) : "-"}</dd></div></dl>` +
+        <div><dt>Spectral centre</dt><dd>${t.sigHz > 0 ? fmtHz(t.sigHz) : "-"}</dd></div>` +
+        (t.est ? `<div title="${esc(SURE_TIP)}"><dt>Confidence</dt><dd>${t.conf === null ? "-" : `${Math.round(100 * t.conf)} %`}${then}</dd></div>` : "") +
+        `</dl>` +
+        sharing(p) +
         hearing(p) +
-        `<div class="note">${t.est ? "In the mix: after its fader, pan and width and the buses it goes through, as estimated from the mix."
+        `<div class="note">${isAfter(p) ? afterNote(p)
+          : t.est ? `In the mix: after its fader, pan and width, the buses it goes through and the effects on its way to the master${t.point === "after" && t.isSure
+            ? ", and the master's processing: as heard" : t.point === "after" ? ", and the master's processing: as heard, less sure (below)" : ", before the master's processing"}, as estimated from the mix.`
           : roleOf(p) === "bus" ? "A bus: drawn as it sounds on its own track (the estimate leaves buses out)."
-          : p.foundBus ? "Own: as it sounds on its own track, until you say what it is (below)."
+          : p.foundBus || p.looksAfter ? "Own: as it sounds on its own track, until you say what it is (below)."
           : "Own: not estimated yet, so drawn as it sounds on its own track, before its fader and pan."}</div>` +
-        (t.est && typeof t.fit === "number" ? `<div class="note">The parts explain ${(100 * t.fit).toFixed(1)} % of the mix where this one sounds${t.fading ? ", when last heard" : ""}.</div>` : "") +
-        marks(p).filter(([m]) => m !== "own" && m !== "bus?" && m !== "bus" && m !== "return").map(([m, why]) => `<div class="why">${esc(m)}: ${esc(why)}</div>`).join("") +
+        (t.est && typeof t.fit === "number" ? `<div class="note">The Nodes explain ${(100 * t.fit).toFixed(1)} % of the mix where this one sounds${t.fading ? ", when last heard" : ""}.</div>` : "") +
+        marks(p).filter(([m]) => !["own", "bus?", "mix?", "bus", "return", "after"].includes(m)).map(([m, why]) => `<div class="why">${esc(m)}: ${esc(why)}</div>`).join("") +
         (dev ? `<div class="dbg">lag against the mix ${typeof d.lag === "number" ? d.lag.toFixed(2) : "-"} samples` +
           `${d.flags & F_LAG ? "" : " (not known)"}, peak ${typeof d.peak === "number" ? d.peak.toFixed(0) : "-"}, offset ${d.offset ?? 0}</div>` : "");
     }
@@ -699,24 +890,33 @@ function showDetail(p, labelsChanged = false) {
   showSuggestion(selected && (!hovered || hovered === selected) ? selected : null);
 }
 
-// A part the analysis finds to be a bus: the page asks, the user answers; nothing is
-// set until then. "Mark as bus" sets its role; "It is a part" says so for good (the analysis then
-// never takes it for a bus), both undone in the editor's role buttons.
+// A part the analysis finds to be a bus, or to hold the whole mix as a Node after the master's
+// processing would: the page asks, the user answers; nothing is set until then. "After master"
+// and "Mark as bus" set its role; "It is a part" says so for good (the analysis then never asks
+// about it again), all undone in the editor's role buttons.
 let suggestFor = null;
 function showSuggestion(p) {
   const el = $("dbus");
-  const want = p && p.foundBus && roleOf(p) === "part" ? p.slot : null;
+  const want = !p || roleOf(p) !== "part" ? null : p.looksAfter ? `after ${p.slot}` : p.foundBus ? `bus ${p.slot}` : null;
   if (want === suggestFor) return;
   suggestFor = want;
   if (want === null) { el.hidden = true; el.innerHTML = ""; return; }
   el.hidden = false;
-  el.innerHTML = `<div>This looks like a bus: other parts explain all of it. Until you answer, it is kept out of the estimate.</div>
+  el.innerHTML = p.looksAfter
+    ? `<div>This holds the whole mix, as a Node last on the master would. Is it after the master's processing? Until you answer, it is kept out of the estimate.</div>
+    <div class="row"><button type="button" id="safter" title="It is last on the master, after every compressor, limiter or tape: the stage then shows the parts as heard after it">After master</button>
+    <button type="button" id="sbus" title="Mark it as a bus: it carries other parts">Bus</button>
+    <button type="button" id="spart" title="It is an instrument or voice of its own: the analysis will not ask about it again">It is a part</button></div>`
+    : `<div>This looks like a bus: other parts explain all of it. Until you answer, it is kept out of the estimate.</div>
     <div class="row"><button type="button" id="sbus" title="Mark it as a bus: it carries other parts">Mark as bus</button>
     <button type="button" id="spart" title="It is an instrument or voice of its own: the analysis will not take it for a bus">It is a part</button></div>`;
+  if (p.looksAfter) $("safter").addEventListener("click", () => setPart(p, { role: 3 }));
   $("sbus").addEventListener("click", () => setPart(p, { role: 1 }));
   $("spart").addEventListener("click", () => setPart(p, { role: 0 }));
 }
 
+const ROLE_TIPS = ["An instrument or voice of its own", "A bus: it carries other parts", "A return: an effect's return",
+  "After the master's processing: a Node last on the master, after every compressor, limiter or tape. Not a part: the stage then shows the parts as heard after it"];
 // The editor of the selected part: built when the selection or its labels change,
 // never while its name field is being typed in.
 let editFor = null;
@@ -737,7 +937,7 @@ function showEditor(p, labelsChanged) {
     PALETTE.map((c) => `<button type="button" data-c="${c}" class="${userColour === c ? "on" : ""}" style="--sw:${c}" title="${c}"></button>`).join("") +
     `</div>
     <div class="row"><span class="seg">` + ROLES.map((r, i) =>
-      `<button type="button" data-r="${i}" aria-pressed="${role === r}" title="${["An instrument or voice of its own", "A bus: it carries other parts", "A return: an effect's return"][i]}">${["Part", "Bus", "Return"][i]}</button>`).join("") +
+      `<button type="button" data-r="${i}" aria-pressed="${role === r}" title="${ROLE_TIPS[i]}">${["Part", "Bus", "Return", "After master"][i]}</button>`).join("") +
     `</span><span class="grow"></span><button type="button" id="ehide" aria-pressed="${hiddenByUser(p)}" title="Hidden parts leave the stage and wait in the list">${hiddenByUser(p) ? "Show" : "Hide"}</button></div>`;
   const name = $("ename");
   // each name sent once: Enter commits and leaves the field, and leaving it fires "change" too
@@ -893,7 +1093,7 @@ const listWorks = []; // the work in each refresh of the list (ms)
 // listHeld: the mouse is over the list; renaming: a row's name is being typed in. Either holds
 // the order still: a row that moves loses the keyboard, and its field would close half typed.
 let listOn = window.innerWidth >= 760, listSeq = "", listHeld = false, renaming = false, sortedAt = -Infinity;
-const SECTIONS = ["heard", "buses", "hidden", "silent", "notyet", "yours"];
+const SECTIONS = ["heard", "buses", "after", "hidden", "silent", "notyet", "yours"];
 let listOrder = Object.fromEntries(SECTIONS.map((k) => [k, []]));
 { const v = store.get("mixdome-stage-list"); if (v === "1" || v === "0") listOn = v === "1"; }
 
@@ -908,7 +1108,7 @@ const COLS = 6;
 
 function makeRow(key, kind) {
   const tr = document.createElement("tr");
-  const r = { tr, kind, td: [], vals: [], cls: null, title: null, name: null, dot: null, dim: false, editing: false, bar: null };
+  const r = { tr, kind, td: [], vals: [], cls: null, title: null, name: null, dot: null, dim: false, uns: false, editing: false, bar: null };
   if (kind === "part" || kind === "mix") {
     for (let i = 0; i < COLS; i++) { const td = document.createElement("td"); tr.appendChild(td); r.td.push(td); }
     r.td[1].className = "nm";
@@ -937,9 +1137,9 @@ function setRow(r, cls, title) {
   if (r.cls !== cls) { r.tr.className = cls; r.cls = cls; }
   if (r.title !== title) { r.tr.title = title; r.title = title; }
 }
-const rowClass = (p, dim) => "part" + (dim ? " dim" : "") + (p === selected ? " sel" : "") + (p === hovered || p === pointed ? " hov" : "");
+const rowClass = (p, r) => "part" + (r.dim ? " dim" : "") + (r.uns ? " uns" : "") + (p === selected ? " sel" : "") + (p === hovered || p === pointed ? " hov" : "");
 function markRows() {
-  for (const [k, r] of rows) if (r.kind === "part") { const p = parts.get(k); if (p) setRow(r, rowClass(p, r.dim), r.title); }
+  for (const [k, r] of rows) if (r.kind === "part") { const p = parts.get(k); if (p) setRow(r, rowClass(p, r), r.title); }
 }
 
 // A group of parts, nearest first by their sort levels (each brought up to date here).
@@ -948,10 +1148,11 @@ function sorted(group) {
   return group.sort((a, b) => b.sortRel - a.sortRel || a.slot - b.slot).map((p) => p.slot);
 }
 
-const stateOf = (p) => (hiddenByUser(p) ? "yours" : !p.tgt ? "notyet" : p.tgt.fading ? "silent"
+const stateOf = (p) => (isAfter(p) ? "after" : hiddenByUser(p) ? "yours" : !p.tgt ? "notyet" : p.tgt.fading ? "silent"
   : M.belowFloor(p.tgt.rel, loudestRel, threshold) ? "hidden" : roleOf(p) !== "part" ? "buses" : "heard");
 const HEADINGS = {
   buses: () => "Buses and returns: they carry other parts",
+  after: () => "After the master's processing: the mix as heard, its level against the mix at the Stage",
   hidden: () => `Not drawn: more than ${threshold} dB under the loudest`,
   silent: () => "Silent now: as last heard",
   notyet: () => "Not heard yet",
@@ -959,6 +1160,7 @@ const HEADINGS = {
 };
 const WHY = {
   hidden: () => `Not drawn: more than ${threshold} dB under the loudest part`,
+  after: () => "After the master's processing: the mix as heard, not a part, so not drawn",
   silent: () => "Silent now: its numbers when last heard",
   notyet: () => "Not heard since this window opened",
   yours: () => "Hidden by you: click it, then Show, to put it back on the stage",
@@ -987,9 +1189,10 @@ function renderList() {
   if (!lastScene) note("empty", "empty", "Waiting for the Stage…");
   else {
     const r = rows.get("mix") || makeRow("mix", "mix");
-    const m = mixPart && mixPart.hz > 0 ? mixPart : null, mc = mixCentre();
-    setRow(r, "mix", "The whole mix, for comparison: the levels below are against it");
-    setCells(r, ["", "The mix", m ? fmtLR(m.x) : "-", m ? "0.0" : "-", m && mc > 0 ? fmtHz(mc) : "-", m ? `${Math.round(m.width)} %` : "-"]);
+    const mm = mixShown(), m = mm && mm.hz > 0 ? mm : null, mc = mixCentre();
+    setRow(r, "mix", tapMix ? "The whole mix as heard, after the master's processing, for comparison: the levels below are against it"
+      : "The whole mix at the Stage, before any processing after it, for comparison: the levels below are against it");
+    setCells(r, ["", tapMix ? "The mix as heard" : "The mix", m ? fmtLR(m.x) : "-", m ? "0.0" : "-", m && mc > 0 ? fmtHz(mc) : "-", m ? `${Math.round(m.width)} %` : "-"]);
     setBar(r, m ? "100%" : "0%");
     keys.push("mix");
     let n = 0;
@@ -998,9 +1201,11 @@ function renderList() {
       for (const slot of slots) {
         const p = parts.get(slot), t = p.tgt, st = stateOf(p);
         const row = rows.get(slot) || makeRow(slot, "part");
-        row.dim = st !== "heard" && st !== "buses";
+        row.dim = st !== "heard" && st !== "buses" && !(st === "after" && p.tap);
+        // a part not drawn as sure: its row in a fainter ink, its reasons in its tooltip
+        row.uns = st === "heard" && unsure(p);
         const why = WHY[st] ? WHY[st]() : "";
-        setRow(row, rowClass(p, row.dim), [why, ...marks(p).filter(([w]) => w !== "silent").map(([w, s]) => `${w}: ${s}`), "Double-click the name to rename it"]
+        setRow(row, rowClass(p, row), [why, ...marks(p).filter(([w]) => w !== "silent" && w !== "after").map(([w, s]) => `${w}: ${s}`), "Double-click the name to rename it"]
           .filter(Boolean).join("\n"));
         setCells(row, [st === "heard" ? String(++n) : "", nameOf(p), t ? fmtLR(t.az) : "-", t ? fmtDb(t.rel) : "-",
                        t && t.hz > 0 ? fmtHz(t.hz) : "-", t ? fmtWide(t.corr) : "-"]);
@@ -1091,11 +1296,13 @@ function report() {
     if (!t) { ps.push({ s: p.slot, none: 1, nm: nameOf(p), col: p.color, role: roleOf(p), mine: hiddenByUser(p) ? 1 : 0 }); continue; }
     const rel = t.fading ? t.rel - FADE_DB : t.rel;
     ps.push({ s: p.slot, x: t.az, hz: t.hz, sh: t.sigHz, hh: t.hear ? t.hear.hz : null, z: t.rel, w: t.width, fading: t.fading ? 1 : 0, shown: p.show ? 1 : 0, est: t.est ? 1 : 0,
-      found: p.foundBus ? 1 : 0, fit: p.debug ? p.debug.fit : null,
+      found: p.foundBus ? 1 : 0, after: isAfter(p) ? 1 : 0, looksAfter: p.looksAfter ? 1 : 0, fit: p.debug ? p.debug.fit : null,
+      sure: t.isSure ? 1 : 0, faint: unsure(p) ? 1 : 0, reasons: t.reasons, bands: t.sureBands,
       nm: nameOf(p), col: p.color, role: roleOf(p), mine: hiddenByUser(p) ? 1 : 0,
       dist: M.distOf(rel), y: M.yOf(t.hz > 0 ? t.hz : 500), r: M.radOf(rel), across: M.acrossOf(M.widthDeg(t.corr), M.distOf(rel), M.radOf(rel)) });
   }
   call("mixdomeReport", JSON.stringify({ n: appliedNumber, height: appliedHeight, listening, threshold, response, sceneResponse, loudestRel, mixFit: fitShown,
+    point: lastScene ? M.pointOf(lastScene.t, lastScene.d) : null, notice: $("banner").hidden ? null : noticeShown,
     work: stat(works), between: stat(times),
     list: listOn ? stat(listWorks) : null, parts: ps }));
 }
@@ -1110,7 +1317,9 @@ document.addEventListener("focusout", (e) => { if (isField(e.target)) call("mixd
 // for tests and debugging in the browser's own tools: what is drawn, and how smoothly
 window.mdStage = {
   parts: () => [...parts.values()].map((p) => ({ slot: p.slot, name: nameOf(p), colour: p.color, role: roleOf(p), hidden: hiddenByUser(p), shown: p.show,
-    estimated: !!p.est, foundBus: !!p.foundBus, target: p.tgt, drawn: p.cur })),
+    estimated: !!p.est, foundBus: !!p.foundBus, looksAfter: !!p.looksAfter, after: isAfter(p), faint: unsure(p), target: p.tgt, drawn: p.cur })),
+  point: () => (lastScene ? M.pointOf(lastScene.t, lastScene.d) : null),
+  notice: () => ($("banner").hidden ? null : $("bannertext").textContent),
   set: (slot, what) => setPart(parts.get(slot), what),
   frames: () => ({ between: quantile(times, 0.5), work: quantile(works, 0.5) }),
   list: () => [...listBody.rows].map((tr) => [...tr.cells].map((td) => td.textContent)),

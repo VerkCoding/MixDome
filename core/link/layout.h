@@ -29,8 +29,12 @@ inline constexpr uint64_t kLinkBeingMade = 1;
 // track and what the user set for it, and the header's labels counter; 6: the
 // Estimated layer in the scene, and the response setting in the header and the scene; 7: what the
 // ear hears of each part in the scene (Hearing) and how the rest of the mix covers the part the
-// window points at, and the listening level and that part in the header
-inline constexpr uint32_t kLinkLayout = 7;
+// window points at, and the listening level and that part in the header; 8: the share of the mix
+// no Node explains and the size of its time shift in the scene, and per part its confidence and the
+// part it shares its sound with; 9: the role "after the master's processing", and in the scene the
+// tap in use, the detector, what the master's processing adds, and per part whether it is sure,
+// why not, and its sure bands
+inline constexpr uint32_t kLinkLayout = 9;
 
 inline constexpr uint32_t kNodeSlots = 512;
 inline constexpr uint32_t kSlotCount = kNodeSlots + 1; // slot 0 is the Stage's
@@ -129,6 +133,7 @@ enum PartRole : uint32_t
     kRolePart = 0,
     kRoleBus = 1,
     kRoleReturn = 2,
+    kRoleAfter = 3, // a Node last on the master, after its processing: the tap (core/stage/tap.h)
 };
 
 struct PartSettings
@@ -210,6 +215,25 @@ enum SceneFlags : uint32_t
     kSceneInSolve = 1u << 7,  // the estimate takes it as a part of the mix (not a bus, found or marked)
     kSceneOffline = 1u << 8,  // its newest records were made while the host rendered (offline): the Stage
                               // passes them over, and the part is silent until it plays again
+    kSceneTap = 1u << 9,      // the tap in use: the mix after the master's processing (role kRoleAfter)
+    kSceneLooksAfter = 1u << 10, // the analysis finds it holds the whole mix, as a Node after the master's
+                                 // processing would: left out of the estimate until the user says what it is
+    kSceneSure = 1u << 11,    // its Estimated values are drawn as sure (why: 0)
+};
+
+// Why a part in the estimate is not drawn as sure (ScenePart::why)
+enum SceneWhy : uint32_t
+{
+    kWhyMeasuring = 1u << 0,  // being measured: the estimate has not settled on it (it began, the tap came,
+                              // a move of its own level is being followed, or the detector has seen a sign
+                              // in the last seconds)
+    kWhyConfidence = 1u << 1, // its values stand on the solve's pulls more than on the data (another part
+                              // shares much of its sound)
+    kWhyDetector = 1u << 2,   // the detector is on: processing after the Nodes the Stage cannot follow, or
+                              // sound from no Node
+    kWhyQuiet = 1u << 3,      // much of it lies where it is far under the rest of the mix
+    kWhyUnexplained = 1u << 4, // the Nodes do not explain enough of the mix where it sounds (its fit): sound
+                              // from no Node in its bands, or an estimate not yet fitted to it
 };
 
 inline constexpr int kSceneOctaves = 10; // the Hearing strip's octave bands, 31.5 Hz to 16 kHz (core/hearing)
@@ -239,7 +263,7 @@ struct ScenePart
     float ez;               // K-weighted level against the mix, dB (the long window)
     float ew;               // width, percent (the short window; a mono part's own)
     float fit;              // how much of the mix the parts explain where this one sounds, 0 to 1
-    uint32_t reserved;
+    float confidence;       // how far ex to ew stand on the data rather than on the solve's pulls, 0 to 1
     double hpL, hpR, hpC;   // its heard plain powers over the long window, per side, and their cross
     double hkL, hkR;        // and K-weighted, per side
     // Hearing (core/hearing): the part on its own at its level in the mix (as the mix has it where
@@ -248,7 +272,9 @@ struct ScenePart
     float hyLow, hyHigh;    // where a quarter, and three quarters, of its loudness lie below, Hz
     float sone;             // its loudness, sones
     float octave[kSceneOctaves]; // its loudness per octave band, sones
-    uint32_t reserved2;
+    uint32_t sharesWith = kSceneNoSlot; // the part whose sound is nearly the same, when the split between the two is in doubt (kSceneNoSlot: none)
+    uint32_t why;           // SceneWhy: why it is not drawn as sure (0 with kSceneSure)
+    uint32_t sureBands;     // bit b: its band b (records.h) is sure (its level there within the share kept)
 };
 
 // How the rest of the mix covers the part the window points at (the header's focus), worked out
@@ -281,6 +307,14 @@ struct Scene
     uint32_t writtenMicros;      // when it was written: sceneMicros () (core/link/scene_time.h)
     uint64_t solves;             // the estimate's solves so far
     uint32_t response;           // the Response its windows were taken with
+    float unexplained;           // the share of the mix's power no Node explains, at the estimate's last solve, 0 to 1 (-1: none yet)
+    float shift;                 // the mix's time shift after the Nodes over about its last second of frames (root mean square), samples
+    uint32_t tapSlot;            // the tap in use (kSceneNoSlot: none; the values are then as the Stage's mix has them)
+    uint32_t detector;           // DetectorCause (core/stage/detector.h): 0 quiet, 1 processing after the Nodes, 2 sound from no Node
+    float evidence;              // the detector's evidence, 0 to 1
+    float added;                 // the share of the tap's power the master's processing adds (its transfer leaves), 0 to 1
+    float addedBand[kBands];     // the same per band (records.h)
+    float movement[kBands];      // how fast the master's processing moves its gain, per band, dB from frame to frame
     uint32_t reserved;
     SceneMasking masking;        // the focus's
     ScenePart part[kSlotCount];

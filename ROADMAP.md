@@ -16,6 +16,12 @@ MixDome is built in steps. Each step has one purpose and a check that can be mea
 - Hearing: a part's height where the ear finds its loudness (Moore and Glasberg's model, at a listening level set in Settings), beside Signal, the spectral centre; the height scale 20 Hz to 20 kHz.
 - What covers a part, for the part selected or pointed at: its margin over the rest's threshold per octave band, how far it is heard out against the listeners of a published test, and the parts that cover it most, its own other microphones and buses never among them.
 - Hearing's heights listened to on ten pairs of parts that Signal and Hearing put in opposite order, six soloed and four in the mix, and the display accepted as it is.
+- A new estimate: complex filters per narrow band, taken only as far as the data back them, with a fast gain for fader rides and the mix's time shift undone. It follows polarity, mid/side, wideners and EQs after a Node and tape flutter; on a mixed song 87 % of cells within 1 dB, against 16 %. Each part's confidence and the part it shares its sound with.
+- Safe, quick and light: the link read as untrusted input, broken inputs and refused memory survived, nothing done while the host is stopped, the analysis below normal priority, no long step up to 128 parts.
+- A Node's frames moved only by a lag the reading stands clear on, never to a second peak a period of the part away (a bass), and a move after which the part's fit falls undone.
+- The master tap: a Node last on the master, set to After master, through which the Stage shows every part as heard after the master's processing.
+- The page never shows a wrong figure as sure: parts drawn in full only when settled, confident, followed and explained (95 % of the mix where they sound); otherwise faint with the reason. A detector of processing after the Nodes that the Stage cannot follow, told apart from sound from no Node. The top bar names the point the stage shows.
+- Tested in REAPER 7.86 on Windows 11; the user guide reorganised.
 
 ## Next: phase, then tone
 
@@ -24,7 +30,9 @@ MixDome is built in steps. Each step has one purpose and a check that can be mea
 
 ## Then: 0.1
 
-- The lag reading kept from moving a Node's frames while the fit is low.
+- Faster to be sure again after the Stage is moved back before processing it had been placed after (about 40 seconds of playing now).
+- The notice for a reverb or delay return without a Node named as sound from no Node: the Stage now often calls it processing after the Nodes (the parts are drawn faint either way, and the notice says a return without a Node can look the same).
+- Two parts of nearly the same sound that begin together (two piano parts in an intro) fitted faster: from a cold start the estimate takes about 20 seconds now.
 - A sturdier window: WebView2's loader linked into the plug-in instead of loaded from memory, and the page reloaded by itself when its WebView2 process fails.
 - A steadier picture of parts that move a lot from one moment to the next: the left and right of a kick, and the width of overheads and effect returns.
 - A truth check on a real mix for the errors still seen there: kick and bass microphones a few degrees off centre, two snare tracks of one snare, and the width of overheads.
@@ -38,6 +46,8 @@ MixDome is built in steps. Each step has one purpose and a check that can be mea
 - More plug-in formats, each planned like a step of its own: CLAP first (REAPER, Bitwig, Studio Pro), then macOS with AUv2 (Logic), then AAX (Pro Tools), which also needs Avid's SDK licence confirmed and PACE signing.
 - The window stays on WebView2. Drawing it natively would cost several weeks and move the risk of a crash into the DAW's own process; it is reconsidered only if the WebView2 route causes real problems.
 - An optional Exact layer for REAPER, which would read REAPER's routing through its API. It would never change what MixDome does in other hosts.
+- A Node last on a bus as the tap for its parts, as the master's tap is for the mix, so that a bus compressor after its tracks' Nodes is followed.
+- A detector of gain moves alone, to fade fewer parts where sound from no Node follows the music.
 - A measure of how near or far a part sounds, kept apart from its level.
 - Hearing for size and faintness too: a part's loudness instead of its level.
 - A setting for what a silent part does (for example, keep its last place).

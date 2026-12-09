@@ -16,6 +16,8 @@
 #include <vector>
 
 extern std::atomic<long long> gAllocations; // every operator new of the test binary
+extern std::atomic<long long> gRefuseAt;    // the allocation, by that count, that throws std::bad_alloc (0: none)
+extern std::atomic<bool> gRefuseTrace;      // and where it was, printed (a build with the address sanitizer)
 
 namespace Test {
 

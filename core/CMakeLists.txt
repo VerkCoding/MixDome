@@ -15,9 +15,13 @@ add_library(mixdome_core STATIC
     link/link.cpp
     link/os.h
     link/os_win.cpp
+    link/record_check.h
+    link/record_check.cpp
     link/slot_io.h
     stage/analyzer.h
     stage/analyzer.cpp
+    stage/detector.h
+    stage/detector.cpp
     stage/estimator.h
     stage/estimator.cpp
     stage/gram.h
@@ -25,6 +29,8 @@ add_library(mixdome_core STATIC
     stage/gram_avx2.cpp
     stage/nnls.h
     stage/nnls.cpp
+    stage/tap.h
+    stage/tap.cpp
     measure/fft.h
     measure/fft.cpp
     measure/measurer.h

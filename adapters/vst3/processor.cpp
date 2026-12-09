@@ -107,6 +107,9 @@ void Processor::startAnalysis ()
 		// step behind the count starts again from it: never more than one step to catch up. The
 		// sleep ends on its moment, not on the tick (core/link/os.h). It ends when the instance
 		// leaves the link, or when another Stage of this process took the slot over.
+		// Below normal priority: on a busy computer the host's threads and other programs come
+		// first (the scene then comes later; the sound is never the analysis's to hold up).
+		Os::lowerThisThread ();
 		using Clock = std::chrono::steady_clock;
 		constexpr auto kStep = std::chrono::milliseconds (50);
 		Os::Sleeper sleeper;

@@ -11,11 +11,12 @@
 // looks twice, that many seconds apart, and prints how far each slot's heartbeat and records
 // moved between the two looks. With --config it writes a config block into a slot first, as
 // the Stage will (a test of the channel). With --out the report goes to that file.
-// With --scene it prints, as JSON, the scene the Stage's analysis wrote and nothing else;
+// With --scene it prints, as JSON, the scene the Stage's analysis wrote and nothing else (a
+// part's sharesWith, the tap's slot and the masking's slot -1 for none);
 // with --viewer, what the Stage's window did and the page's newest report. Every slot
 // carries what the host says of its track and what the user set; --set writes what the
 // user set into a slot as the Stage's window would: <settings> is key=value pairs joined by
-// commas, the keys name, colour (RRGGBB), role (part, bus, return) and hidden (0 or 1), a value
+// commas, the keys name, colour (RRGGBB), role (part, bus, return, after) and hidden (0 or 1), a value
 // "-" giving that one back to the host; the name percent-encoded (%XX, UTF-8 bytes). --response
 // writes the response setting into the header as the Stage's window does when the user picks one;
 // the scene says which one each step used. --listening writes the listening level likewise (the
@@ -191,7 +192,7 @@ bool applySettings (PartSettings& p, const std::string& spec)
         else if (key == "role")
         {
             flag = kSetRole;
-            p.role = value == "bus" ? kRoleBus : value == "return" ? kRoleReturn : kRolePart;
+            p.role = value == "bus" ? kRoleBus : value == "return" ? kRoleReturn : value == "after" ? kRoleAfter : kRolePart;
         }
         else if (key == "hidden")
         {
@@ -421,9 +422,20 @@ int main (int argc, char** argv)
             return 1;
         }
         std::printf ("{\"number\": %" PRIu64 ", \"stepMicros\": %.1f, \"stepMicrosMean\": %.1f, \"solves\": %" PRIu64
-                     ", \"response\": %u, \"headerResponse\": %u, \"headerListening\": %u, \"headerFocus\": %u",
+                     ", \"response\": %u, \"unexplained\": %.6g, \"shift\": %.6g, \"headerResponse\": %u, \"headerListening\": %u, "
+                     "\"headerFocus\": %u",
                      scene->number, scene->stepMicros, scene->stepMicrosMean, scene->solves, scene->response,
-                     link->header ().response.load (), link->header ().listening.load (), link->header ().focus.load ());
+                     static_cast<double> (scene->unexplained), static_cast<double> (scene->shift), link->header ().response.load (),
+                     link->header ().listening.load (), link->header ().focus.load ());
+        std::printf (", \"tapSlot\": %d, \"detector\": %u, \"evidence\": %.6g, \"added\": %.6g, \"addedBand\": [",
+                     scene->tapSlot == kSceneNoSlot ? -1 : static_cast<int> (scene->tapSlot), scene->detector, static_cast<double> (scene->evidence),
+                     static_cast<double> (scene->added));
+        for (int b = 0; b < kBands; ++b)
+            std::printf ("%s%.6g", b ? ", " : "", static_cast<double> (scene->addedBand[b]));
+        std::printf ("], \"movement\": [");
+        for (int b = 0; b < kBands; ++b)
+            std::printf ("%s%.6g", b ? ", " : "", static_cast<double> (scene->movement[b]));
+        std::printf ("]");
         const SceneMasking& m = scene->masking;
         std::printf (",\n \"masking\": {\"slot\": %d, \"flags\": %u, \"heardOutDb\": %.6g, \"marginDb\": [",
                      m.slot == kSceneNoSlot ? -1 : static_cast<int> (m.slot), m.flags, static_cast<double> (m.heardOutDb));
@@ -452,7 +464,8 @@ int main (int argc, char** argv)
             std::printf (", \"octave\": [");
             for (int o = 0; o < kSceneOctaves; ++o)
                 std::printf ("%s%.9g", o ? ", " : "", static_cast<double> (p.octave[o]));
-            std::printf ("]}");
+            std::printf ("], \"confidence\": %.6g, \"sharesWith\": %d, \"why\": %u, \"sureBands\": %u}", static_cast<double> (p.confidence),
+                         p.sharesWith == kSceneNoSlot ? -1 : static_cast<int> (p.sharesWith), p.why, p.sureBands);
         }
         std::printf ("\n]}\n");
         return 0;

@@ -480,7 +480,7 @@ struct StageWindow::Impl
         field ("colour", kSetColour, [&] (const choc::value::ValueView& v) { p.colour = static_cast<uint32_t> (v.getWithDefault<double> (0.0)) & 0xFFFFFFu; });
         field ("role", kSetRole, [&] (const choc::value::ValueView& v) {
             const double r = v.getWithDefault<double> (0.0);
-            p.role = r == 1.0 ? kRoleBus : r == 2.0 ? kRoleReturn : kRolePart;
+            p.role = r == 1.0 ? kRoleBus : r == 2.0 ? kRoleReturn : r == 3.0 ? kRoleAfter : kRolePart;
         });
         field ("hidden", kSetHidden, [&] (const choc::value::ValueView& v) { p.hidden = v.getWithDefault<bool> (false) ? 1u : 0u; });
         if (!(p.flags & kSetName))
@@ -548,14 +548,33 @@ struct StageWindow::Impl
         keep.parts.clear ();
         script.clear ();
         char buf[1024];
-        std::snprintf (buf, sizeof (buf), "mixdome.scene({\"n\":%llu,\"us\":%.1f,\"r\":%u,\"p\":[", static_cast<unsigned long long> (s.number),
-                       finite (s.stepMicros), s.response);
+        // the share of the mix no Node explains (-1 before the estimate's first solve) and the size
+        // of the mix's time shift (samples); the tap in use (-1: none), the detector's cause and
+        // evidence, the share the master's processing adds, in all and per band, and how fast it
+        // moves its gain per band (dB)
+        std::snprintf (buf, sizeof (buf), "mixdome.scene({\"n\":%llu,\"us\":%.1f,\"r\":%u,\"x\":%.4g,\"sh\":%.4g,\"t\":%d,\"d\":%u,\"ev\":%.4g,\"ad\":%.4g,\"ab\":[",
+                       static_cast<unsigned long long> (s.number), finite (s.stepMicros), s.response, std::isfinite (s.unexplained) ? static_cast<double> (s.unexplained) : -1.0, finite (s.shift),
+                       s.tapSlot == kSceneNoSlot || s.tapSlot >= kSlotCount ? -1 : static_cast<int> (s.tapSlot), s.detector, finite (s.evidence), finite (s.added));
         script += buf;
+        for (int b = 0; b < kBands; ++b)
+        {
+            std::snprintf (buf, sizeof (buf), "%s%.4g", b ? "," : "", finite (s.addedBand[b]));
+            script += buf;
+        }
+        script += "],\"mv\":[";
+        for (int b = 0; b < kBands; ++b)
+        {
+            std::snprintf (buf, sizeof (buf), "%s%.4g", b ? "," : "", finite (s.movement[b]));
+            script += buf;
+        }
+        script += "],\"p\":[";
         for (uint32_t i = 0; i < s.parts; ++i)
         {
             const ScenePart& p = s.part[i];
             // slot, flags, Own x y z width, lag, its peak, offset, Estimated x y z width, fit; Hearing's
-            // centre, its quarter points, its loudness (sones) and its octave bands
+            // centre, its quarter points, its loudness (sones) and its octave bands; the confidence,
+            // the part it shares its sound with (-1: none), why it is not drawn as sure (SceneWhy) and
+            // its sure bands
             std::snprintf (buf, sizeof (buf), "%s[%u,%u,%.7g,%.7g,%.7g,%.7g,%.5g,%.4g,%lld,%.7g,%.7g,%.7g,%.7g,%.4g,%.7g,%.6g,%.6g,%.5g,[", i ? "," : "",
                            p.slot, p.flags, finite (p.x), finite (p.y), finite (p.z), finite (p.width), finite (p.lag), finite (p.lagPeak),
                            static_cast<long long> (p.offset), finite (p.ex), finite (p.ey), finite (p.ez), finite (p.ew), finite (p.fit), finite (p.hy),
@@ -566,7 +585,9 @@ struct StageWindow::Impl
                 std::snprintf (buf, sizeof (buf), "%s%.4g", o ? "," : "", finite (p.octave[o]));
                 script += buf;
             }
-            script += "]]";
+            std::snprintf (buf, sizeof (buf), "],%.4g,%d,%u,%u]", finite (p.confidence),
+                           p.sharesWith == kSceneNoSlot || p.sharesWith >= kSlotCount ? -1 : static_cast<int> (p.sharesWith), p.why, p.sureBands);
+            script += buf;
             // what the page is to draw: the Estimated layer where the part has it
             if (p.flags & kSceneEstimated)
                 keep.parts.push_back ({static_cast<double> (p.slot), finite (p.ex), finite (p.ey), finite (p.ez), finite (p.ew), finite (p.hy)});

@@ -5,13 +5,17 @@
 
 #include "core/link/labels.h"
 #include "core/link/os.h"
+#include "core/link/record_check.h"
 #include "core/link/scene_time.h"
 #include "core/link/slot_io.h"
+#include "core/measure/measurer.h"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <limits>
 
 #if defined(_M_X64) || defined(__x86_64__)
 #include <emmintrin.h>
@@ -38,6 +42,10 @@ constexpr double kGoneLookSeconds = 2.0;
 // A frame of the mix does not wait for a Node whose heartbeat has stood this long (the estimate's
 // side: not the response setting's)
 constexpr double kFeedQuietSeconds = 0.5;
+// the analysis thread's clock (adapters/vst3/processor.cpp): a step every 50 ms
+constexpr double kStepSeconds = 0.05;
+// the steps a frame of the mix waits for the tap's (kTapWaitSeconds)
+constexpr uint64_t kTapWaitSteps = static_cast<uint64_t> (kTapWaitSeconds / kStepSeconds + 0.5);
 
 static_assert (Hearing::kOctaves == kSceneOctaves, "the scene carries Hearing's octave bands");
 static_assert (Hearing::kNoMargin == kSceneNoMargin, "the scene carries Hearing's margins");
@@ -54,6 +62,9 @@ constexpr double kHeardOutCloseDb = 0.05; // and how close it ends
 // the hold on the focus's fit, against its mean power over the bins (-20 dB): its fit in a bin where
 // it is that far under its mean is halved
 constexpr double kMaskHold = 1e-2;
+// a part's sound after the master's processing per band and frame: pL to kC as BandStats, then its
+// own power on the frame's sent bins (to set the sent bins' sums to the whole band)
+constexpr int kAfterValues = 10;
 
 SceneMasking emptyMasking (uint32_t slot) noexcept
 {
@@ -138,7 +149,13 @@ ResponseWindows responseWindows (uint32_t response) noexcept
 double solveShareMicros (int parts) noexcept
 {
     const double r = static_cast<double> (parts) / kSolveShareParts;
-    return std::min (kSolveMicrosMostPerStep, kSolveMicrosPerStep * std::max (1.0, r * r));
+    return std::min (kSolveMicrosMostPerStep, kSolveMicrosPerStep + kSolveMicrosMorePer64 * std::max (0.0, r - 1.0));
+}
+
+double fastShareMicros (int parts) noexcept
+{
+    const double r = static_cast<double> (parts) / kSolveShareParts;
+    return std::min (kFastMicrosMostPerStep, kFastMicrosPerStep * std::max (1.0, r * r));
 }
 
 int hearingTurns (int parts) noexcept
@@ -172,7 +189,8 @@ struct Analyzer::Part
     std::vector<FrameLite> frames = std::vector<FrameLite> (kFramesKept);
     uint64_t frameCount = 0;
     // the first frame since the Node's measurer last started again (prepare or reset: its running
-    // count went back): the windows begin there at the earliest
+    // count went back), or since the host started playing after frames made while it did not:
+    // the windows begin there at the earliest
     uint64_t framesFrom = 0;
     // the sums over the long window (the Own layer's and the Estimated layer's) and the short one
     // (the Estimated layer's X and width), and those of this step's long window
@@ -186,6 +204,7 @@ struct Analyzer::Part
     std::vector<float> spectra;        // kept x bins x 4
     std::vector<int64_t> spectraAt;    // position of each, or INT64_MIN
     std::vector<uint8_t> spectraHalf;  // which half of the bins each holds (records.h)
+    std::vector<uint8_t> spectraPlaying; // made while the host played (records.h, kFlagPlaying)
     std::vector<uint8_t> paired;
     std::vector<uint64_t> spectraStep; // the analysis step it was read in
     uint64_t spectraCount = 0;
@@ -202,8 +221,19 @@ struct Analyzer::Part
 
     // Node only: in the estimate
     bool inEstimate = false;
+    double fit = -1.0;                 // its fit in the last scene where it was Estimated (-1: it was not)
     int64_t soundFrames = 0;           // its frames the estimate has had since it appeared or last forgot it
     int64_t lastSound = INT64_MIN;     // the mix's position at the last of them
+    // the moves' check (kLagCheckSeconds): its fit averaged while Estimated and sounding, and from
+    // which of its sound frames (-1: not averaging); the moves not yet checked, in all, the average
+    // before the first of them (-1: none to hold them to) and the sound frame of the last; an
+    // offset a move was undone from
+    double fitSlow = 0.0;
+    int64_t fitFrom = -1;
+    int64_t movedBy = 0;
+    double fitBeforeMove = -1.0;
+    int64_t movedAt = 0;
+    int64_t refusedOffset = INT64_MIN;
 
     // Hearing: per frame kept, its sent bins summed per component (left power, right power, the
     // cross), in the layout numbered hearSerial, from frame hearFrom on; and what its last turn found
@@ -212,9 +242,57 @@ struct Analyzer::Part
     uint64_t hearFrom = 0;
     Hearing::Heard heard {};
 
+    // the master tap: per frame kept, its sound after the processing per band (kAfterValues) and per
+    // Hearing component (as hear, in the layout numbered afterSerial), and whether the frame has them
+    std::vector<float> afterBand, hearAfter;
+    std::vector<uint8_t> afterHas;
+    uint32_t afterSerial = 0;
+    int64_t afterEnd = INT64_MIN; // the end of the newest frame that has them (running samples)
+    // the sure state: its way into the mix (dB), read every half second, the newest last
+    std::array<double, kSureWayReadings> way {};
+    int wayCount = 0;
+    // the look after: the share of the mix coherent with it, whether it holds the whole mix; and
+    // its own level against the mix and whether it was silent, in the last scene
+    double coherent = 0.0;
+    bool looksAfter = false;
+    float ownZ = -200.0f;
+    bool silentNow = true;
+
     void forget ()
     {
         *this = Part {};
+    }
+
+    // Keep n spectra from now on, the newest carried over. A spectrum's place is its count modulo
+    // the number kept, so each stays at its count's place and the Stage's count of the mix's
+    // frames fed still finds them.
+    void keepSpectra (int n)
+    {
+        if (n == kept || kept == 0 || n <= 0)
+            return;
+        const size_t one = static_cast<size_t> (bins) * 4, count = static_cast<size_t> (n);
+        std::vector<float> sp (count * one, 0.0f);
+        std::vector<int64_t> at (count, INT64_MIN);
+        std::vector<uint8_t> hf (count, 0), pl (count, 0), pr (count, 0);
+        std::vector<uint64_t> st (count, 0);
+        const uint64_t carry = std::min<uint64_t> (spectraCount, static_cast<uint64_t> (std::min (n, kept)));
+        for (uint64_t c = spectraCount - carry; c < spectraCount; ++c)
+        {
+            const size_t from = static_cast<size_t> (c % static_cast<uint64_t> (kept)), to = static_cast<size_t> (c % count);
+            std::copy_n (spectra.data () + from * one, one, sp.data () + to * one);
+            at[to] = spectraAt[from];
+            hf[to] = spectraHalf[from];
+            pl[to] = spectraPlaying[from];
+            pr[to] = paired[from];
+            st[to] = spectraStep[from];
+        }
+        kept = n;
+        spectra.swap (sp);
+        spectraAt.swap (at);
+        spectraHalf.swap (hf);
+        spectraPlaying.swap (pl);
+        paired.swap (pr);
+        spectraStep.swap (st);
     }
 
     // The sums of the frames kept that began at `from` or later (in running samples), into out,
@@ -252,14 +330,23 @@ struct Analyzer::Part
         return static_cast<uint32_t> (hi - lo);
     }
 
+    // The measurer started again (prepare or reset: its running count went back; a host starts its
+    // plug-ins again when it reopens its audio device): the frames before are out of the windows,
+    // and the values after the master's processing start again, their count being another one.
+    void restarted () noexcept
+    {
+        framesFrom = frameCount;
+        afterEnd = INT64_MIN;
+    }
+
     // The moment, in running samples, that the windows reach back from: the newest hop's end, or
-    // the newest frame's when that frame began after it (the measurer started again, and its hops
-    // from the new start have come in before its frames). Needs a hop.
+    // the newest frame's end when that frame began after it (written after the newest hop read),
+    // of the frames since the measurer last started again. Needs a hop.
     int64_t windowsNow () const noexcept
     {
         const HopLite& h = hops[(hopCount - 1) % kHopsKept];
         int64_t now = h.running + h.frames;
-        if (frameCount > 0)
+        if (frameCount > framesFrom)
         {
             const FrameLite& f = frames[(frameCount - 1) % kFramesKept];
             if (f.running >= now)
@@ -268,13 +355,15 @@ struct Analyzer::Part
         return now;
     }
 
-    // its spectrum of the frame at timeline position q, if it is still kept, and its half
-    const float* spectrumAt (int64_t q, int& half) const noexcept
+    // its spectrum of the frame at timeline position q, if it is still kept, its half, and whether
+    // it was made while the host played
+    const float* spectrumAt (int64_t q, int& half, bool& playing) const noexcept
     {
         for (int i = 0; i < kept; ++i)
             if (spectraAt[static_cast<size_t> (i)] == q)
             {
                 half = spectraHalf[static_cast<size_t> (i)];
+                playing = spectraPlaying[static_cast<size_t> (i)] != 0;
                 return spectra.data () + static_cast<size_t> (i) * bins * 4;
             }
         return nullptr;
@@ -293,7 +382,7 @@ struct Analyzer::Part
 
 Analyzer::Analyzer (Link& link)
     : link_ (link), parts_ (kSlotCount), gone_ (kSlotCount, 0), frame_ (std::make_unique<FrameRecord> ()), scene_ (std::make_unique<Scene> ()),
-      estHas_ (kSlotCount, 0), coverSums_ (kSlotCount), coverGains_ (kSlotCount), coverGeneration_ (kSlotCount, 0), coverE_ (kSlotCount, -1),
+      estHas_ (kSlotCount, 0), role_ (kSlotCount, 0), coverSums_ (kSlotCount), coverPowers_ (kSlotCount), coverGeneration_ (kSlotCount, 0), coverE_ (kSlotCount, -1),
       estimatedNow_ (kSlotCount, 0), masking_ (emptyMasking (kSceneNoSlot))
 {
 }
@@ -329,11 +418,18 @@ void Analyzer::follow (uint32_t index, Part& part, double seconds)
         if (r != ReadResult::ok)
             break;
         ++part.nextHop;
+        if (!usable (hop))
+        {
+            ++leftOut_; // as one never sent (core/link/record_check.h)
+            continue;
+        }
         // a host rendering: its records say nothing of what plays, and come faster than the Stage
         // reads them; the part is silent until a record of playing comes
         part.offline = (hop.flags & kFlagOffline) != 0;
         if (part.offline)
             continue;
+        if (part.hopCount > 0 && hop.running < part.hops[(part.hopCount - 1) % kHopsKept].running)
+            part.restarted (); // a part that is silent makes hops only: its frames would not show it
         part.hops[part.hopCount++ % kHopsKept] = HopLite {hop.position, hop.running, hop.frames, hop.flags, hop.sumLL, hop.sumRR, hop.sumLR};
         part.sampleRate = hop.sampleRate;
     }
@@ -349,11 +445,25 @@ void Analyzer::follow (uint32_t index, Part& part, double seconds)
             break;
         ++part.nextFrame;
         const FrameRecord& f = *frame_;
+        if (!usable (f))
+        {
+            ++leftOut_;
+            continue;
+        }
         if (f.flags & kFlagOffline)
             continue; // a host rendering (above)
-        if (part.frameCount > 0 && f.running < part.frames[(part.frameCount - 1) % kFramesKept].running)
-            part.framesFrom = part.frameCount; // the measurer started again: the frames before are out of the windows
+        if (part.frameCount > 0)
+        {
+            const FrameLite& last = part.frames[(part.frameCount - 1) % kFramesKept];
+            if (f.running < last.running)
+                part.restarted ();
+            else if ((f.flags & kFlagPlaying) && !(last.flags & kFlagPlaying))
+                part.framesFrom = part.frameCount; // the host plays again: what the plug-in made while it did not (the
+                                                   // master's own hiss or tail, with the tracks stopped) is not the song
+        }
         FrameLite& lite = part.frames[part.frameCount++ % kFramesKept];
+        if (!part.afterHas.empty ())
+            part.afterHas[static_cast<size_t> ((part.frameCount - 1) % kFramesKept)] = 0; // a frame of its own now
         lite.position = f.position;
         lite.running = f.running;
         lite.size = f.size;
@@ -369,10 +479,11 @@ void Analyzer::follow (uint32_t index, Part& part, double seconds)
             part.bins = f.binCount;
             part.size = f.size;
             part.firstBin = first;
-            part.kept = index == 0 ? kStageSpectraKept : kSpectraKept;
+            part.kept = keptFor (index, part);
             part.spectra.assign (static_cast<size_t> (part.kept) * part.bins * 4, 0.0f);
             part.spectraAt.assign (static_cast<size_t> (part.kept), INT64_MIN);
             part.spectraHalf.assign (static_cast<size_t> (part.kept), 0);
+            part.spectraPlaying.assign (static_cast<size_t> (part.kept), 0);
             part.paired.assign (static_cast<size_t> (part.kept), 0);
             part.spectraStep.assign (static_cast<size_t> (part.kept), 0);
             part.spectraCount = 0;
@@ -383,6 +494,9 @@ void Analyzer::follow (uint32_t index, Part& part, double seconds)
             part.pairsSince = 0;
             part.stable = 0;
             part.lagKnown = false;
+            part.movedBy = 0;
+            part.fitBeforeMove = -1.0;
+            part.refusedOffset = INT64_MIN;
             if (firstFrame)
             {
                 // A part's first frame: its Node may hold an offset from a Stage before this one
@@ -390,7 +504,10 @@ void Analyzer::follow (uint32_t index, Part& part, double seconds)
                 // so the Stage starts from it; at 0 they would never meet a mix frame. A slot just
                 // claimed holds 0 (link.cpp).
                 if (index != 0)
-                    part.offset = configOffset (s);
+                {
+                    const int64_t held = configOffset (s);
+                    part.offset = held >= -kRecordOffsetMost && held <= kRecordOffsetMost ? held : 0;
+                }
             }
             else if (part.offset != 0)
             {
@@ -404,6 +521,7 @@ void Analyzer::follow (uint32_t index, Part& part, double seconds)
         std::memcpy (part.spectra.data () + at * part.bins * 4, f.bins, static_cast<size_t> (part.bins) * 4 * sizeof (float));
         part.spectraAt[at] = (f.flags & kFlagFreeTimeline) ? INT64_MIN : f.position; // a free timeline is left out of alignment
         part.spectraHalf[at] = half;
+        part.spectraPlaying[at] = (f.flags & kFlagPlaying) ? 1 : 0;
         part.paired[at] = 0;
         part.spectraStep[at] = steps_;
         hearFrame (index, part, f, first);
@@ -505,10 +623,12 @@ void Analyzer::estimateLag (uint32_t index, Part& node)
     const int m = n * kLagUpsample;
     if (fft_.size () != m)
     {
-        if (!fft_.prepare (m))
-            return;
+        // the work arrays first: if either is refused, the transform keeps another size and both
+        // are asked for again next time
         workRe_.assign (static_cast<size_t> (m), 0.0);
         workIm_.assign (static_cast<size_t> (m), 0.0);
+        if (!fft_.prepare (m))
+            return;
     }
     std::fill (workRe_.begin (), workRe_.end (), 0.0);
     std::fill (workIm_.begin (), workIm_.end (), 0.0);
@@ -556,9 +676,26 @@ void Analyzer::estimateLag (uint32_t index, Part& node)
     node.stable = std::fabs (node.lag - node.lastLag) < 0.25 ? node.stable + 1 : 0;
     node.lastLag = node.lag;
     node.lagKnown = node.stable >= kLagStableNeeded;
-    if (node.lagKnown && std::fabs (node.lag) >= kLagToMove)
+    // a small lag only on a firm peak while the fit is high, and only by what it reads beyond the
+    // parts' common lag (kLagSmall): else it is read and left. A larger one only where the reading
+    // stands well above the present alignment's (kLagOverPresent: not a period's second peak); and
+    // never back to an offset a move was undone from. The tap's frames never move: what it reads
+    // is the master's processing (commonLag).
+    const bool small = std::fabs (node.lag) < kLagSmall;
+    const bool firm = node.lagPeak >= kLagPeakFirm && node.fit >= kLagFitToMove;
+    const bool clear = small || top >= kLagOverPresent * workRe_[0];
+    const double by = small ? node.lag - commonLag (index) : node.lag;
+    const int64_t whole = static_cast<int64_t> (std::llround (by));
+    if (node.lagKnown && std::fabs (by) >= kLagToMove && (!small || firm) && clear && node.offset - whole != node.refusedOffset && role_[index] != kRoleAfter + 1)
     {
-        const int64_t whole = static_cast<int64_t> (std::llround (node.lag));
+        // the check (checkMove): the fit before the first move not yet checked, if it has been
+        // averaged long enough; the time counted from this one
+        if (node.movedBy == 0)
+            node.fitBeforeMove = node.fitFrom >= 0 && node.soundFrames - node.fitFrom >= static_cast<int64_t> (std::llround (kLagFitSeconds * est_.frameRate ()))
+                                     ? node.fitSlow
+                                     : -1.0;
+        node.movedBy += whole;
+        node.movedAt = node.soundFrames;
         // the mix is `whole` samples behind this Node: its frames start that much earlier from now on
         node.offset -= whole;
         ConfigBlock config {};
@@ -571,6 +708,75 @@ void Analyzer::estimateLag (uint32_t index, Part& node)
         node.stable = 0;
         node.lagKnown = false;
     }
+}
+
+// A Node's fit averaged over kLagFitSeconds while it is Estimated and sounding, and its moves not
+// yet checked held to the average before them once the estimate has had kLagCheckSeconds of its
+// sound since the last: fallen by kLagFitFall, they are undone, and that offset is not taken again.
+// A part no longer Estimated (gone three seconds without a frame) starts both again.
+void Analyzer::checkMove (uint32_t index, Part& node)
+{
+    if (!estimatedNow_[index])
+    {
+        node.fitFrom = -1;
+        node.movedBy = 0;
+        node.fitBeforeMove = -1.0;
+        return;
+    }
+    if (node.silentNow || node.fit < 0.0)
+        return;
+    if (node.fitFrom < 0)
+    {
+        node.fitFrom = node.soundFrames;
+        node.fitSlow = node.fit;
+    }
+    else
+        node.fitSlow += (1.0 - std::exp (-kStepSeconds / kLagFitSeconds)) * (node.fit - node.fitSlow);
+    if (node.movedBy == 0 || node.soundFrames - node.movedAt < static_cast<int64_t> (std::llround (kLagCheckSeconds * est_.frameRate ())))
+        return;
+    if (node.fitBeforeMove >= 0.0 && node.fitSlow < node.fitBeforeMove - kLagFitFall)
+    {
+        node.refusedOffset = node.offset;
+        node.offset += node.movedBy;
+        ConfigBlock config {};
+        config.frameOffset = node.offset;
+        writeConfig (link_.slot (index), config);
+        std::fill (node.crossRe.begin (), node.crossRe.end (), 0.0);
+        std::fill (node.crossIm.begin (), node.crossIm.end (), 0.0);
+        std::fill (node.powerNode.begin (), node.powerNode.end (), 0.0);
+        std::fill (node.powerMix.begin (), node.powerMix.end (), 0.0);
+        node.stable = 0;
+        node.lagKnown = false;
+    }
+    node.movedBy = 0;
+    node.fitBeforeMove = -1.0;
+}
+
+// What the Nodes read alike (a chain after them all): the median of the small lags whose last two
+// readings agreed on a believed peak, this Node's among them (the lower of the middle two when
+// they are even, a reading itself); 0 when no other Node has one, so that a Node alone moves by
+// its whole lag. A Node whose frames were just moved has no such reading until it reads twice again.
+// The tap and a Node that holds the whole mix are left out: they read the master's processing (in
+// REAPER a steady 2 samples after a tape and a mastering suite), not where the parts lie, and with
+// them in, the first parts to read firmly were moved by those 2 samples one after another.
+double Analyzer::commonLag (uint32_t index) const
+{
+    std::array<double, kSlotCount> lags {};
+    size_t n = 0;
+    bool others = false;
+    for (uint32_t j = 1; j < kSlotCount; ++j)
+    {
+        const Part* p = parts_[j].get ();
+        if (!p || p->stable < 1 || std::fabs (p->lag) >= kLagSmall || role_[j] == kRoleAfter + 1 || p->looksAfter)
+            continue;
+        lags[n++] = p->lag;
+        others = others || j != index;
+    }
+    if (!others)
+        return 0.0;
+    const auto mid = lags.begin () + static_cast<std::ptrdiff_t> ((n - 1) / 2);
+    std::nth_element (lags.begin (), mid, lags.begin () + static_cast<std::ptrdiff_t> (n));
+    return *mid;
 }
 
 void Analyzer::fill (ScenePart& out, uint32_t index, Part& part, const ScenePart* mix)
@@ -597,9 +803,15 @@ void Analyzer::fill (ScenePart& out, uint32_t index, Part& part, const ScenePart
         if (newest.flags & kFlagFreeTimeline)
             out.flags |= kSceneFree;
         const uint64_t held = std::min<uint64_t> (part.hopCount, kHopsKept);
+        int64_t newer = INT64_MAX;
         for (uint64_t back = 0; back < held && have < want; ++back)
         {
             const HopLite& h = part.hops[(part.hopCount - 1 - back) % kHopsKept];
+            if ((newest.flags & kFlagPlaying) && !(h.flags & kFlagPlaying))
+                break; // made before the host played again: not the song (Part::framesFrom)
+            if (h.running >= newer)
+                break; // made before the measurer started again (Part::restarted)
+            newer = h.running;
             out.sumLL += h.sumLL;
             out.sumRR += h.sumRR;
             out.sumLR += h.sumLR;
@@ -662,6 +874,79 @@ void Analyzer::fill (ScenePart& out, uint32_t index, Part& part, const ScenePart
 
 void Analyzer::step (double seconds)
 {
+    try
+    {
+        stepOnce (seconds);
+    }
+    catch (...)
+    {
+        startOver ();
+    }
+}
+
+// Everything learnt let go, as a Stage just added: the parts (their records are read again from
+// where the link is), the estimate, Hearing's layout and the masking. Nothing here allocates.
+void Analyzer::startOver () noexcept
+{
+    ++startedOver_;
+    for (auto& p : parts_)
+        p.reset ();
+    dropEstimate ();
+    HearingLayout& h = hearing_;
+    h.sampleRate = 0.0;
+    h.size = h.first = h.bins = 0;
+    h.serial = 0; // no layout: nothing is heard until one is made again
+    h.compOf.clear ();
+    for (int half = 0; half < 2; ++half)
+    {
+        h.sentFrom[half].clear ();
+        h.sentTo[half].clear ();
+    }
+    h.hz.clear ();
+    h.band.clear ();
+    focus_ = kSceneNoSlot;
+    focusGeneration_ = 0;
+    masking_ = emptyMasking (kSceneNoSlot);
+}
+
+// The estimate let go whole (and what was made with it: the masking's sums for the covers); the
+// next pass that makes one starts it again as for a new Stage.
+void Analyzer::dropEstimate () noexcept
+{
+    est_.clear ();
+    estSize_ = estFirst_ = estBins_ = 0;
+    estRate_ = 0.0;
+    estStage_ = 0;
+    std::fill (estHas_.begin (), estHas_.end (), uint8_t {0});
+    for (auto& p : parts_)
+        if (p)
+        {
+            p->inEstimate = false;
+            p->soundFrames = 0;
+            p->lastSound = INT64_MIN;
+        }
+    solveWanted_ = fastWanted_ = false;
+    shiftSquare_ = 0.0;
+    rolesSeen_ = ~uint64_t (0);
+    rolesParts_ = 0;
+    tap_ = kSceneNoSlot;
+    tapGeneration_ = 0;
+    tapFrames_ = 0;
+    lastFed_ = INT64_MIN;
+    for (auto& p : parts_)
+        if (p)
+            p->afterHas.clear ();
+    feed_.clear ();
+    focusE_ = -1;
+    maskSerial_ = 0;
+    for (auto& c : coverSums_)
+        c.clear ();
+    std::fill (coverGeneration_.begin (), coverGeneration_.end (), uint64_t {0});
+    std::fill (coverE_.begin (), coverE_.end (), -1);
+}
+
+void Analyzer::stepOnce (double seconds)
+{
     const auto began = std::chrono::steady_clock::now ();
     ++steps_;
     // the user's response setting, as the Stage's window last wrote it
@@ -706,13 +991,32 @@ void Analyzer::step (double seconds)
     }
 
     maskingFocus ();
-    estimate ();
+    if (steps_ >= estimateAfter_)
+    {
+        try
+        {
+            estimate ();
+        }
+        catch (...)
+        {
+            // memory refused (at 256 parts the estimate holds over 100 MB): the estimate let go,
+            // and tried again later; the rest of the pass goes on
+            dropEstimate ();
+            estimateAfter_ = steps_ + static_cast<uint64_t> (std::llround (kEstimateRetrySeconds / kStepSeconds));
+        }
+    }
 
     Part* mix = parts_[0] && parts_[0]->known ? parts_[0].get () : nullptr;
     // the mix's own entry, once: every part's Z is against it
     ScenePart mixOwn {};
     if (mix)
         fill (mixOwn, 0, *mix, nullptr);
+    // and the tap's, once: the parts' Z after the master's processing is against it
+    Part* tapPart = tap_ != kSceneNoSlot && parts_[tap_] && parts_[tap_]->known ? parts_[tap_].get () : nullptr;
+    ScenePart tapOwn {};
+    if (tapPart)
+        fill (tapOwn, tap_, *tapPart, mix ? &mixOwn : nullptr);
+    tapOwn_ = tapPart ? &tapOwn : nullptr;
     Scene& scene = *scene_;
     scene.parts = 0;
     int live = 0;
@@ -730,15 +1034,27 @@ void Analyzer::step (double seconds)
             pair (part);
             if (part.pairsSince >= (part.lagKnown ? kPairsPerReadingKnown : kPairsPerReading))
                 estimateLag (i, part);
+            lookAfter (i, part);
         }
         ScenePart& out = scene.part[scene.parts++];
         if (i == 0 && mix)
             out = mixOwn; // filled above, from the same frames
+        else if (i == tap_ && tapPart)
+            out = tapOwn; // the same
         else
             fill (out, i, part, i == 0 || !mix ? nullptr : &mixOwn);
+        if (i == tap_ && tapPart)
+            out.flags |= kSceneTap;
+        if (i != 0 && part.looksAfter && role_[i] == 0)
+            out.flags |= kSceneLooksAfter;
+        part.ownZ = out.z;
+        part.silentNow = (out.flags & kSceneSilent) != 0;
         if (i != 0 && estHas_[i])
             fillEstimated (out, i, part, mix ? &mixOwn : nullptr);
         estimatedNow_[i] = (out.flags & kSceneEstimated) ? 1 : 0;
+        part.fit = estimatedNow_[i] ? static_cast<double> (out.fit) : -1.0;
+        if (i != 0)
+            checkMove (i, part);
         if (i % turns == steps_ % turns)
             hear (i, part, out);
         putHearing (out, part);
@@ -748,6 +1064,21 @@ void Analyzer::step (double seconds)
     scene.masking = masking_;
     scene.solves = static_cast<uint64_t> (est_.solves ());
     scene.response = response_;
+    scene.unexplained = est_.configured () && est_.solves () > 0 ? static_cast<float> (est_.unexplained ()) : -1.0f;
+    scene.shift = static_cast<float> (std::sqrt (shiftSquare_));
+    tapOwn_ = nullptr;
+    // the detector, and the master's processing as the tap shows it
+    const bool estOn = est_.configured ();
+    scene.tapSlot = tapPart ? tap_ : kSceneNoSlot;
+    scene.detector = estOn ? est_.detector ().cause () : static_cast<uint32_t> (kDetectorQuiet);
+    scene.evidence = estOn ? static_cast<float> (est_.detector ().evidence ()) : 0.0f;
+    const bool tapOn = tapPart && estOn && est_.tapOn () && est_.tap ().frames () > 0;
+    scene.added = tapOn ? static_cast<float> (est_.tap ().added ()) : 0.0f;
+    for (int b = 0; b < kBands; ++b)
+    {
+        scene.addedBand[b] = tapOn ? static_cast<float> (est_.tap ().added (b)) : 0.0f;
+        scene.movement[b] = tapOn ? static_cast<float> (est_.tap ().movement (b)) : 0.0f;
+    }
 
     const double micros = std::chrono::duration<double, std::micro> (std::chrono::steady_clock::now () - began).count ();
     microsSum_ += micros;
@@ -783,17 +1114,47 @@ void Analyzer::estimate ()
             if (p)
                 p->inEstimate = false;
         mixFed_ = stage->spectraCount;
-        solveWanted_ = false;
+        solveWanted_ = fastWanted_ = false;
         rolesSeen_ = ~uint64_t (0);
+        // per half and sent bin: log2 f, K (f) and its band, for a part's sums after the master's
+        // processing as the frame records have them
+        for (int h = 0; h < 2; ++h)
+        {
+            binLog2_[h].assign (stage->bins, 0.0f);
+            binK_[h].assign (stage->bins, 0.0f);
+            binBand_8_[h].assign (stage->bins, -1);
+            for (uint32_t j = 0; j < stage->bins; ++j)
+            {
+                const double f = (stage->firstBin + static_cast<double> (h) + 2.0 * j) * stage->sampleRate / stage->size;
+                if (f < kBandEdgesHz[0] || f >= kBandEdgesHz[kBands])
+                    continue;
+                int b = kBands - 1;
+                while (b > 0 && f < kBandEdgesHz[b])
+                    --b;
+                binLog2_[h][j] = static_cast<float> (std::log2 (f));
+                binK_[h][j] = static_cast<float> (kWeightPower (f));
+                binBand_8_[h][j] = b;
+            }
+        }
+        tap_ = kSceneNoSlot; // the estimator starts without one
+        tapGeneration_ = 0;
+        tapFrames_ = 0;
         maskingStart ();
     }
 
+    // the fast gain follows a fader ride at the normal and fast responses; the slow one keeps the
+    // filters' long memory alone
+    est_.setFast (response_ != kResponseSlow);
+
+    // the roles the user set, and the tap among them (never a part of the estimate)
+    readRoles ();
+    chooseTap ();
+
     // the parts: a new instance in a slot starts with no history
-    bool added = false;
     for (uint32_t i = 1; i < kSlotCount; ++i)
     {
         Part* p = parts_[i].get ();
-        const bool fits = p && p->known && p->bins == stage->bins && p->size == stage->size && p->firstBin == stage->firstBin;
+        const bool fits = p && p->known && p->bins == stage->bins && p->size == stage->size && p->firstBin == stage->firstBin && i != tap_;
         if (fits && !p->inEstimate)
         {
             if (estHas_[i])
@@ -803,7 +1164,6 @@ void Analyzer::estimate ()
             p->inEstimate = true;
             p->soundFrames = 0;
             p->lastSound = INT64_MIN;
-            added = true;
         }
         else if (!fits && estHas_[i])
         {
@@ -814,24 +1174,17 @@ void Analyzer::estimate ()
         }
     }
 
-    // the roles the user set: a bus leaves the solve; a part or a return said so is never
-    // taken for a bus; with nothing set, the analysis may find it is one
-    const uint64_t labels = link_.header ().labelsSeq.load (std::memory_order_acquire);
-    if (added || labels != rolesSeen_)
+    // the roles the user set: a bus leaves the solve, and so does a Node after the master's
+    // processing that is not the tap in use; a part or a return said so is never taken for a bus;
+    // with nothing set, the analysis may find it is one, and a Node that looks like the mix after
+    // the master's processing leaves the solve until the user says what it is
+    for (int e = 0; e < est_.parts (); ++e)
     {
-        rolesSeen_ = labels;
-        for (int e = 0; e < est_.parts (); ++e)
-        {
-            PartSettings ps {};
-            bool bus = false, part = false;
-            if (readSettings (link_, est_.key (e), ps) && (ps.flags & kSetRole))
-            {
-                bus = ps.role == kRoleBus;
-                part = !bus;
-            }
-            est_.setUserBus (e, bus);
-            est_.setUserPart (e, part);
-        }
+        const uint32_t k = est_.key (e);
+        const uint8_t r = role_[k];
+        const bool bus = r == kRoleBus + 1 || r == kRoleAfter + 1 || (r == 0 && parts_[k] && parts_[k]->looksAfter);
+        est_.setUserBus (e, bus);
+        est_.setUserPart (e, r != 0 && !bus);
     }
 
     // the mix's frames not yet fed, each when every Node has its frame of that moment or has gone
@@ -843,7 +1196,7 @@ void Analyzer::estimate ()
     feed_.resize (static_cast<size_t> (n));
     const double forget = kEstimateForgetsSeconds * stage->sampleRate;
 
-    // the masking's: the focus, and the parts that may cover it with their gains as they stand
+    // the masking's: the focus, and the parts that may cover it with their way into the mix as it stands
     // (a part in the solve; a bus left it), when Hearing's components are of the Stage's frames
     focusE_ = -1;
     std::fill (coverE_.begin (), coverE_.end (), -1);
@@ -867,11 +1220,22 @@ void Analyzer::estimate ()
                 sums.assign (values, 0.0f);
                 coverGeneration_[k] = parts_[k]->generation;
             }
-            std::array<float, kBands * 4>& g = coverGains_[k];
+            // each band's way into the mix as powers, both sides summed: the part's power there
+            // from its own left, right and cross, as Hearing and the Estimated layer take it
+            std::array<float, kBands * 4>& g = coverPowers_[k];
             for (int b = 0; b < kBands; ++b)
+            {
+                double pw[3], sum[3] = {0.0, 0.0, 0.0};
                 for (int side = 0; side < 2; ++side)
-                    for (int c = 0; c < 2; ++c)
-                        g[static_cast<size_t> (4 * b + 2 * side + c)] = static_cast<float> (est_.gain (e, side, b, c));
+                {
+                    est_.power (e, side, b, pw);
+                    for (int v = 0; v < 3; ++v)
+                        sum[v] += pw[v];
+                }
+                for (int v = 0; v < 3; ++v)
+                    g[static_cast<size_t> (4 * b + v)] = static_cast<float> (sum[v]);
+                g[static_cast<size_t> (4 * b + 3)] = 0.0f;
+            }
         }
     }
     while (mixFed_ < have)
@@ -884,31 +1248,85 @@ void Analyzer::estimate ()
             continue;
         }
         const int half = stage->spectraHalf[at];
-        bool ready = true, otherHalf = false;
+        bool ready = true, otherHalf = false, nodePlayed = false, nodeStopped = false;
         for (int e = 0; e < n; ++e)
         {
             const Part& node = *parts_[est_.key (e)];
             const int64_t q = q0 + node.offset;
             int itsHalf = half;
-            const float* sp = node.spectrumAt (q, itsHalf);
+            bool itsPlaying = false;
+            const float* sp = node.spectrumAt (q, itsHalf, itsPlaying);
             feed_[static_cast<size_t> (e)] = sp;
             if (!sp && !node.pastFrame (q) && node.quiet < kFeedQuietSeconds)
                 ready = false;
             if (sp && itsHalf != half)
                 otherHalf = true;
+            if (sp)
+                (itsPlaying ? nodePlayed : nodeStopped) = true;
         }
-        if (!ready && steps_ - stage->spectraStep[at] < static_cast<uint64_t> (kEstimateWaitSteps))
+        // the tap's frame of the moment (none of another half: the moment goes in without it),
+        // waited for longer: it comes after the master's processing (kTapWaitSeconds)
+        const float* tapSp = nullptr;
+        bool tapReady = true;
+        if (tap_ != kSceneNoSlot)
+        {
+            const Part& t = *parts_[tap_];
+            const int64_t q = q0 + t.offset;
+            int itsHalf = half;
+            bool itsPlaying = false;
+            tapSp = t.spectrumAt (q, itsHalf, itsPlaying);
+            if (!tapSp && !t.pastFrame (q) && t.quiet < kFeedQuietSeconds)
+                tapReady = false;
+            if (tapSp && itsHalf != half)
+                tapSp = nullptr;
+        }
+        const uint64_t waited = steps_ - stage->spectraStep[at];
+        if ((!ready && waited < static_cast<uint64_t> (kEstimateWaitSteps)) || (!tapReady && waited < kTapWaitSteps))
             break;
         if (otherHalf)
         {
             ++mixFed_; // a Node's frame of another half (made just as its offset moved): the moment is left out
             continue;
         }
-        est_.addFrame (feed_.data (), stage->spectra.data () + at * stage->bins * 4, half);
-        if (focusE_ >= 0)
-            maskFrame (feed_.data (), stage->spectra.data () + at * stage->bins * 4, half);
+        // A frame the mix made while the host was not playing goes in only when Nodes heard that
+        // moment stopped as well (something played live through them). With no Node's frame, the
+        // host has stopped the tracks and the mix holds what its own plug-ins make (a hiss, a
+        // tail, or the song's last moment made up with silence): it would only wear the memory
+        // away while nothing plays, and cost a solve every half second. With a Node's frame made
+        // while playing, the song went on in the Node when the host started again, and not in the
+        // mix's frame.
+        if (!stage->spectraPlaying[at] && (!nodeStopped || nodePlayed))
+        {
+            ++mixFed_;
+            continue;
+        }
+        const float* mixSp = stage->spectra.data () + at * stage->bins * 4;
+        est_.addFrame (feed_.data (), mixSp, half, tapSp);
+        lastFed_ = q0;
+        {
+            const double keep = std::exp (-1.0 / est_.frameRate ()), shift = est_.shift ();
+            shiftSquare_ = keep * shiftSquare_ + (1.0 - keep) * shift * shift;
+        }
+        // each part's sound after the master's processing, beside its own frame of the moment
+        if (est_.lastHadTap ())
+        {
+            ++tapFrames_;
+            for (int e = 0; e < n; ++e)
+                if (feed_[static_cast<size_t> (e)])
+                {
+                    Part& node = *parts_[est_.key (e)];
+                    keepAfter (node, e, q0 + node.offset, half);
+                }
+        }
+        // the masking: against the mix, or with the tap against the mix after the processing (a
+        // moment without the tap's frame then left out)
+        if (focusE_ >= 0 && (tap_ == kSceneNoSlot || est_.lastHadTap ()))
+            maskFrame (feed_.data (), tap_ == kSceneNoSlot ? mixSp : tapSp, half);
         if (est_.solveDue ())
+        {
             solveWanted_ = true;
+            fastWanted_ = est_.fast ();
+        }
         for (int e = 0; e < n; ++e)
         {
             Part& node = *parts_[est_.key (e)];
@@ -923,9 +1341,24 @@ void Analyzer::estimate ()
         ++mixFed_;
     }
 
-    // the solve, a piece at a time within this step's share, and a look for buses under way beside
-    // it, a part of the look after each piece of the solve (or alone, when no solve is): at most one
-    // solve ends in a step
+    // A piece at a time, each within its own share of the step (a piece begun is finished): the
+    // fast gain's solve first (a ride followed twice a second whatever the whole solve's pace);
+    // then the whole solve, and a look for buses under way beside it, a part of the look after each
+    // piece of the solve (or alone, when no solve is). At most one whole solve ends in a step.
+    const auto micros = [] (std::chrono::steady_clock::time_point since) {
+        return std::chrono::duration<double, std::micro> (std::chrono::steady_clock::now () - since).count ();
+    };
+    if (fastWanted_ || est_.fastSolving ())
+    {
+        const double share = fastShareMicros (n);
+        const auto t0 = std::chrono::steady_clock::now ();
+        do
+        {
+            if (!est_.fastSolving ())
+                fastWanted_ = false; // this call starts the one wanted
+            est_.fastStep ();
+        } while (est_.fastSolving () && micros (t0) < share);
+    }
     if (solveWanted_ || est_.solving () || est_.looking ())
     {
         const double share = solveShareMicros (n);
@@ -947,13 +1380,13 @@ void Analyzer::estimate ()
             else
                 break;
             lookTurn = !lookTurn;
-            if (std::chrono::duration<double, std::micro> (std::chrono::steady_clock::now () - t0).count () >= share)
+            if (micros (t0) >= share)
                 break;
         }
     }
 }
 
-// The part as the mix has it: its own band sums over the Own windows through the gains
+// The part as the mix has it: its own band sums over the Own windows through the filters
 // the estimate found. X and width over the short window, Y and Z over the long one; the width of
 // a mono part is its own; the fit, the share of the mix explained in its bands and sides, each
 // by how much of it is there.
@@ -968,6 +1401,10 @@ void Analyzer::fillEstimated (ScenePart& out, uint32_t index, Part& part, const 
         out.flags |= kSceneFoundBus;
     if (!est_.inSolve (e) || part.frameCount == 0 || part.hopCount == 0 || !(part.sampleRate > 0.0))
         return;
+    out.confidence = static_cast<float> (est_.confidence (e));
+    const int like = est_.sharesWith (e);
+    if (like >= 0 && est_.splitDoubt (e) >= kSharesNamedFrom)
+        out.sharesWith = est_.key (like);
 
     // the long window's sums are this step's, from fill; the short window's from its own sums
     const int64_t now = part.windowsNow ();
@@ -998,6 +1435,59 @@ void Analyzer::fillEstimated (ScenePart& out, uint32_t index, Part& part, const 
     est_.heard (e, lp, hp);
     est_.heard (e, lm, hm);
     est_.heard (e, lk, hk);
+    // its way into the mix before the master's processing (the sure state's), and its level per band
+    double wayDb = std::numeric_limits<double>::quiet_NaN ();
+    {
+        double own = 0.0;
+        for (const BandStats& y : shortNow)
+            own += y.pL + y.pR;
+        if (own > 0.0 && hs[0] + hs[1] > 0.0)
+            wayDb = 10.0 * std::log10 ((hs[0] + hs[1]) / own);
+    }
+    double bandPower[kBands];
+    for (int b = 0; b < kBands; ++b)
+    {
+        double o[3];
+        est_.heardBand (e, b, lp[b], o);
+        bandPower[b] = o[0] + o[1];
+    }
+    // after the master's processing: the part's sums on the sent bins of the frames that came with
+    // the tap's, each band set to the whole band and to all the window's frames by its own power
+    // there (the frame records') against its own on those sent bins. The tap's frames come late
+    // (kTapWaitSeconds), so these windows end at the part's newest frame that came with the tap's,
+    // as the tap's own windows end at its newest frame: the part as heard and the mix as heard over
+    // the same seconds.
+    bool afterOk = false;
+    uint32_t afterFrames = 0;
+    const int64_t lag = tap_ != kSceneNoSlot && est_.tapOn () ? afterLag (part, now) : -1;
+    if (lag >= 0)
+    {
+        double L[kBands][kAfterValues], S[kBands][kAfterValues], lOwn[kBands], sOwn[kBands];
+        uint32_t lAll = 0, sAll = 0;
+        const int64_t fromLong = now - static_cast<int64_t> (std::llround (windows_.longSeconds * part.sampleRate));
+        const uint32_t lWith = afterSums (part, fromLong - lag, now - lag, L, lAll, lOwn);
+        const uint32_t sWith = afterSums (part, fromShort - lag, now - lag, S, sAll, sOwn);
+        if (lWith > 0 && sWith > 0 && lWith >= kTapAfterShare * lAll && sWith >= kTapAfterShare * sAll)
+        {
+            afterOk = true;
+            afterFrames = lAll;
+            for (int k = 0; k < 3; ++k)
+                hs[k] = hp[k] = hm[k] = hk[k] = 0.0;
+            for (int b = 0; b < kBands; ++b)
+            {
+                const double rl = L[b][9] > 0.0 ? lOwn[b] / L[b][9] : 0.0;
+                const double rs = S[b][9] > 0.0 ? sOwn[b] / S[b][9] : 0.0;
+                for (int k = 0; k < 3; ++k)
+                {
+                    hs[k] += rs * S[b][k];
+                    hp[k] += rl * L[b][k];
+                    hm[k] += rl * L[b][3 + k];
+                    hk[k] += rl * L[b][6 + k];
+                }
+                bandPower[b] = rl * (L[b][0] + L[b][1]);
+            }
+        }
+    }
     out.hpL = hp[0];
     out.hpR = hp[1];
     out.hpC = hp[2];
@@ -1005,16 +1495,19 @@ void Analyzer::fillEstimated (ScenePart& out, uint32_t index, Part& part, const 
     out.hkR = hk[1];
     out.ex = static_cast<float> (azimuthDegrees (hs[0], hs[1]));
     const double both = std::sqrt (std::max (hs[0], 0.0) * std::max (hs[1], 0.0));
-    out.ew = est_.mono (e) ? out.width : (both > 0.0 ? static_cast<float> ((1.0 - hs[2] / both) * 100.0) : 0.0f);
+    out.ew = est_.mono (e) && !afterOk ? out.width : (both > 0.0 ? static_cast<float> ((1.0 - hs[2] / both) * 100.0) : 0.0f);
     if (hp[0] + hp[1] > 0.0)
         out.ey = static_cast<float> (std::exp2 ((hm[0] + hm[1]) / (hp[0] + hp[1])));
     // Z as the Own layer has it: the mean over the part's frames of the long window against the
-    // mean over the mix's
-    if (mix && longFrames > 0)
+    // mean over the mix's (after the master's processing, the tap's)
+    if (afterOk && tapOwn_)
+        mix = tapOwn_;
+    const uint32_t zFrames = afterOk ? afterFrames : longFrames;
+    if (mix && zFrames > 0)
     {
         const ScenePart& m = *mix;
         if (m.frames > 0 && m.kL + m.kR > 0.0 && hk[0] + hk[1] > 0.0)
-            out.ez = static_cast<float> (10.0 * std::log10 ((hk[0] + hk[1]) / longFrames * m.frames / (m.kL + m.kR)));
+            out.ez = static_cast<float> (10.0 * std::log10 ((hk[0] + hk[1]) / zFrames * m.frames / (m.kL + m.kR)));
         else
             out.ez = -200.0f;
     }
@@ -1022,8 +1515,9 @@ void Analyzer::fillEstimated (ScenePart& out, uint32_t index, Part& part, const 
     for (int c = 0; c < 2; ++c)
         for (int b = 0; b < kBands; ++b)
         {
-            const double a = est_.gain (e, c, b, 0), g = est_.gain (e, c, b, 1);
-            const double w = a * a * lp[b][0] + g * g * lp[b][1] + 2.0 * a * g * lp[b][2];
+            double pw[3];
+            est_.power (e, c, b, pw);
+            const double w = pw[0] * lp[b][0] + pw[1] * lp[b][1] + 2.0 * pw[2] * lp[b][2];
             if (w > 0.0)
             {
                 num += w * est_.explained (c, b);
@@ -1033,7 +1527,296 @@ void Analyzer::fillEstimated (ScenePart& out, uint32_t index, Part& part, const 
     out.fit = den > 0.0 ? static_cast<float> (num / den) : 0.0f;
     if (part.soundFrames >= static_cast<int64_t> (std::llround (kEstimatedAfterSeconds * est_.frameRate ())))
         out.flags |= kSceneEstimated;
+    sureState (out, part, e, bandPower, afterOk, wayDb);
 }
+
+void Analyzer::sureState (ScenePart& out, Part& part, int e, const double* bandPower, bool afterOk, double wayDb)
+{
+    // the way, every half second (a reading of nothing starts the count again)
+    const uint64_t every = static_cast<uint64_t> (std::max<long long> (1, std::llround (kSureWaySeconds / kStepSeconds)));
+    if (steps_ % every == 0)
+    {
+        if (std::isfinite (wayDb))
+        {
+            std::rotate (part.way.begin (), part.way.begin () + 1, part.way.end ());
+            part.way.back () = wayDb;
+            part.wayCount = std::min (part.wayCount + 1, kSureWayReadings);
+        }
+        else
+            part.wayCount = 0;
+    }
+    uint32_t why = 0;
+    const int64_t settle = static_cast<int64_t> (std::llround (kSureSettleSeconds * est_.frameRate ()));
+    const bool tapOn = tap_ != kSceneNoSlot && est_.tapOn ();
+    if (!(out.flags & kSceneEstimated) || part.soundFrames < settle || (tapOn && (tapFrames_ < settle || !afterOk)))
+        why |= kWhyMeasuring;
+    if (part.wayCount < kSureWayReadings)
+        why |= kWhyMeasuring;
+    else
+    {
+        const auto [lo, hi] = std::minmax_element (part.way.begin (), part.way.end ());
+        if (*hi - *lo > kSureWayDb)
+            why |= kWhyMeasuring;
+    }
+    const Detector& d = est_.detector ();
+    if (d.ridingPart () == e)
+        why |= kWhyMeasuring; // a move of its own level, being followed
+    if (out.confidence < kSureConfidence)
+        why |= kWhyConfidence;
+    if (out.fit < kSureFit)
+        why |= kWhyUnexplained;
+    if (d.on ())
+        why |= kWhyDetector;
+    else if (d.armed ())
+        why |= kWhyMeasuring; // a sign the detector has seen in the last seconds, not yet settled either way
+    // per band, its level against the mix's there (after the processing, the tap's)
+    const Part* m = afterOk && tapOn && parts_[tap_] ? parts_[tap_].get () : parts_[0].get ();
+    uint32_t bands = 0;
+    double all = 0.0, sure = 0.0;
+    for (int b = 0; b < kBands; ++b)
+    {
+        const double p = bandPower[b];
+        if (!(p > 0.0))
+            continue;
+        all += p;
+        const BandStats& x = m->longNow[static_cast<size_t> (b)];
+        const double mixP = x.pL + x.pR;
+        const double limit = tapOn && est_.tap ().movement (b) >= kTapFastMoveDb ? kSureShareFastDb : kSureShareDb;
+        if (mixP > 0.0 && 10.0 * std::log10 (p / mixP) >= limit)
+        {
+            bands |= 1u << b;
+            sure += p;
+        }
+    }
+    if (!(all > 0.0) || sure < kSurePowerShare * all)
+        why |= kWhyQuiet;
+    out.why = why;
+    out.sureBands = bands;
+    if (why == 0)
+        out.flags |= kSceneSure;
+}
+
+// The user's roles, for every slot: read again when the header's labels move on or the parts come
+// and go.
+void Analyzer::readRoles ()
+{
+    uint64_t mixed = 0;
+    for (uint32_t i = 1; i < kSlotCount; ++i)
+        if (parts_[i])
+            mixed = mixed * 1099511628211ull + parts_[i]->generation * kSlotCount + i;
+    const uint64_t labels = link_.header ().labelsSeq.load (std::memory_order_acquire);
+    if (labels == rolesSeen_ && mixed == rolesParts_)
+        return;
+    rolesSeen_ = labels;
+    rolesParts_ = mixed;
+    for (uint32_t i = 1; i < kSlotCount; ++i)
+    {
+        uint8_t r = 0;
+        PartSettings ps {};
+        if (parts_[i] && readSettings (link_, i, ps) && (ps.flags & kSetRole) && ps.role <= kRoleAfter)
+            r = static_cast<uint8_t> (ps.role + 1);
+        role_[i] = r;
+    }
+}
+
+// The tap: the first Node whose role is "after the master's processing", with frames of the
+// Stage's shape. Another one (or another instance) starts the transfer, the parts' values after it
+// and the masking afresh.
+void Analyzer::chooseTap ()
+{
+    const Part& stage = *parts_[0];
+    uint32_t tap = kSceneNoSlot;
+    for (uint32_t i = 1; i < kSlotCount && tap == kSceneNoSlot; ++i)
+    {
+        const Part* p = parts_[i].get ();
+        if (p && p->known && role_[i] == kRoleAfter + 1 && p->bins == stage.bins && p->size == stage.size && p->firstBin == stage.firstBin)
+            tap = i;
+    }
+    const uint64_t generation = tap != kSceneNoSlot ? parts_[tap]->generation : 0;
+    if (tap == tap_ && generation == tapGeneration_)
+        return;
+    tap_ = tap;
+    tapGeneration_ = generation;
+    tapFrames_ = 0;
+    est_.setTap (tap != kSceneNoSlot);
+    // every part keeps its spectra for the tap's wait while there is a tap (keptFor)
+    for (uint32_t i = 0; i < kSlotCount; ++i)
+        if (parts_[i])
+        {
+            Part& p = *parts_[i];
+            p.afterHas.clear ();
+            p.afterEnd = INT64_MIN;
+            p.keepSpectra (keptFor (i, p));
+        }
+    maskingStart ();
+}
+
+int Analyzer::keptFor (uint32_t index, const Part& part) const
+{
+    const int base = index == 0 ? kStageSpectraKept : kSpectraKept;
+    if (tap_ == kSceneNoSlot)
+        return base;
+    const double perSecond = part.size > 0 ? (part.sampleRate > 0.0 ? part.sampleRate : 48000.0) / part.size : 0.0;
+    return base + static_cast<int> (std::ceil (kTapWaitSeconds * perSecond));
+}
+
+int64_t Analyzer::afterLag (const Part& part, int64_t now) const
+{
+    if (part.afterEnd == INT64_MIN)
+        return -1;
+    const int64_t lag = std::max<int64_t> (0, now - part.afterEnd);
+    const int64_t most = static_cast<int64_t> (std::llround ((kTapWaitSeconds + 2.0 * kStepSeconds) * part.sampleRate)) + part.size;
+    return lag <= most ? lag : -1;
+}
+
+// A part's sound after the master's processing in the frame just fed (Estimator::after), kept
+// beside its own frame of that moment: per band, as the frame records' sums (each sent bin's power
+// with its log2 f and K weight), with its own power on the same bins; per Hearing component, as hear.
+void Analyzer::keepAfter (Part& part, int e, int64_t q, int half)
+{
+    const float* a = est_.after (e);
+    const float* own = feed_[static_cast<size_t> (e)];
+    if (!a || !own || part.frameCount == 0)
+        return;
+    const uint64_t hi = part.frameCount, lo = hi - std::min<uint64_t> (hi, kFramesKept);
+    uint64_t at = hi;
+    for (uint64_t i = hi; i > lo; --i)
+        if (part.frames[(i - 1) % kFramesKept].position == q)
+        {
+            at = i - 1;
+            break;
+        }
+    if (at == hi)
+        return;
+    const HearingLayout& h = hearing_;
+    const size_t comps = h.hz.size ();
+    const bool hearIt = h.serial != 0 && part.hearSerial == h.serial && h.bins == part.bins && h.first == part.firstBin && h.size == part.size;
+    if (part.afterHas.size () != static_cast<size_t> (kFramesKept) || part.afterSerial != h.serial)
+    {
+        part.afterBand.assign (static_cast<size_t> (kFramesKept) * kBands * kAfterValues, 0.0f);
+        part.hearAfter.assign (hearIt ? static_cast<size_t> (kFramesKept) * comps * 3 : 0, 0.0f);
+        part.afterHas.assign (static_cast<size_t> (kFramesKept), 0);
+        part.afterSerial = h.serial;
+    }
+    const size_t k = static_cast<size_t> (at % kFramesKept);
+    part.afterEnd = std::max (part.afterEnd, part.frames[k].running + static_cast<int64_t> (part.frames[k].size));
+    double v[kBands][kAfterValues] = {};
+    const int* band = binBand_8_[half].data ();
+    const float* lg = binLog2_[half].data ();
+    const float* kw = binK_[half].data ();
+    const uint32_t bins = std::min<uint32_t> (part.bins, static_cast<uint32_t> (binBand_8_[half].size ()));
+    for (uint32_t j = 0; j < bins; ++j)
+    {
+        const int b = band[j];
+        if (b < 0)
+            continue;
+        const double pl = a[3 * j], pr = a[3 * j + 1], cx = a[3 * j + 2];
+        const float* x = own + 4 * j;
+        double* w = v[b];
+        w[0] += pl;
+        w[1] += pr;
+        w[2] += cx;
+        w[3] += pl * lg[j];
+        w[4] += pr * lg[j];
+        w[5] += cx * lg[j];
+        w[6] += pl * kw[j];
+        w[7] += pr * kw[j];
+        w[8] += cx * kw[j];
+        w[9] += static_cast<double> (x[0]) * x[0] + static_cast<double> (x[1]) * x[1] + static_cast<double> (x[2]) * x[2] +
+                static_cast<double> (x[3]) * x[3];
+    }
+    float* row = part.afterBand.data () + k * kBands * kAfterValues;
+    for (int b = 0; b < kBands; ++b)
+        for (int x = 0; x < kAfterValues; ++x)
+            row[b * kAfterValues + x] = static_cast<float> (v[b][x]);
+    if (hearIt && part.hearAfter.size () == static_cast<size_t> (kFramesKept) * comps * 3)
+    {
+        float* hr = part.hearAfter.data () + k * comps * 3;
+        const int* from = h.sentFrom[half].data ();
+        const int* to = h.sentTo[half].data ();
+        for (size_t c = 0; c < comps; ++c)
+        {
+            float pl = 0.0f, pr = 0.0f, cx = 0.0f;
+            for (int i = from[c]; i < to[c]; ++i)
+            {
+                pl += a[3 * i];
+                pr += a[3 * i + 1];
+                cx += a[3 * i + 2];
+            }
+            hr[3 * c] = pl;
+            hr[3 * c + 1] = pr;
+            hr[3 * c + 2] = cx;
+        }
+    }
+    part.afterHas[k] = 1;
+}
+
+// A part's sums after the master's processing over the frames of a window (from: as Part::window;
+// to: the frames that end by then), those that came with the tap's; frames: all of the window's,
+// own: its own power per band over all of them (the frame records'). Returns how many had them.
+uint32_t Analyzer::afterSums (const Part& part, int64_t from, int64_t to, double (*sums)[10], uint32_t& frames, double* own) const
+{
+    for (int b = 0; b < kBands; ++b)
+    {
+        own[b] = 0.0;
+        for (int x = 0; x < kAfterValues; ++x)
+            sums[b][x] = 0.0;
+    }
+    frames = 0;
+    if (part.afterHas.size () != static_cast<size_t> (kFramesKept))
+        return 0;
+    const uint64_t hi = part.frameCount, oldest = std::max (hi - std::min<uint64_t> (hi, kFramesKept), part.framesFrom);
+    uint32_t with = 0;
+    for (uint64_t i = hi; i > oldest; --i)
+    {
+        const size_t k = static_cast<size_t> ((i - 1) % kFramesKept);
+        if (part.frames[k].running < from)
+            break;
+        if (part.frames[k].running + static_cast<int64_t> (part.frames[k].size) > to)
+            continue; // newer than the window
+        ++frames;
+        for (int b = 0; b < kBands; ++b)
+            own[b] += part.frames[k].bands[b].pL + part.frames[k].bands[b].pR;
+        if (!part.afterHas[k])
+            continue;
+        ++with;
+        const float* v = part.afterBand.data () + k * kBands * kAfterValues;
+        for (int b = 0; b < kBands; ++b)
+            for (int x = 0; x < kAfterValues; ++x)
+                sums[b][x] += v[b * kAfterValues + x];
+    }
+    return with;
+}
+
+// Whether a Node holds the whole mix, once a second: the share of the mix's power coherent with it
+// per bin (the lag's sums, about 4 s), with two other parts of some level sounding.
+void Analyzer::lookAfter (uint32_t index, Part& part)
+{
+    if (role_[index] != 0 || index == tap_)
+    {
+        part.looksAfter = false;
+        return;
+    }
+    if ((steps_ + index) % 20 != 0 || part.powerMix.empty ())
+        return;
+    double coherent = 0.0, mix = 0.0;
+    for (size_t k = 0; k < part.powerMix.size (); ++k)
+    {
+        mix += part.powerMix[k];
+        if (part.powerNode[k] > 0.0)
+            coherent += (part.crossRe[k] * part.crossRe[k] + part.crossIm[k] * part.crossIm[k]) / part.powerNode[k];
+    }
+    part.coherent = mix > 0.0 ? coherent / mix : 0.0;
+    int others = 0;
+    for (uint32_t j = 1; j < kSlotCount; ++j)
+    {
+        const Part* p = parts_[j].get ();
+        if (j != index && j != tap_ && p && p->inEstimate && !p->looksAfter && !p->silentNow && p->ownZ >= kLooksAfterOthersDb)
+            ++others;
+    }
+    part.looksAfter = part.looksAfter ? part.coherent >= kLooksAfterLetGo : part.coherent >= kLooksAfterCoherence && others >= kLooksAfterOthers;
+}
+
 
 // Hearing's components for frames of this shape: below 500 Hz every bin its own, above it the bins
 // of each half Cam (from 500 Hz) within a band (records.h, whose gains the Estimated layer takes)
@@ -1095,7 +1878,7 @@ void Analyzer::hearingLayout (double sampleRate, uint32_t size, uint32_t first, 
     }
     h.ear.setComponents (h.hz.data (), static_cast<int> (h.hz.size ()));
     const size_t comps = h.hz.size ();
-    hearSums_.assign (2 * comps * 3, 0.0f);
+    hearSums_.assign (4 * 2 * comps * 3, 0.0f); // own, after, own with after and own over after's window, per half
     hearPower_.assign (comps, 0.0);
     hearScratch_.assign (static_cast<size_t> (h.ear.scratchFloats ()), 0.0f);
 }
@@ -1141,7 +1924,7 @@ void Analyzer::hearFrame (uint32_t index, Part& part, const FrameRecord& f, uint
 }
 
 // A part's components over its long window (as fill left it), as power at the listener with both
-// sides summed (core/hearing): its own, or as the mix has it through the estimate's gains for
+// sides summed (core/hearing): its own, or as the mix has it through the estimate's filters for
 // estimate part e (-1: its own). Each half of the bins is taken over its own frames, so a window
 // needs a frame of each.
 bool Analyzer::hearingPowers (const Part& part, int e, std::vector<double>& power)
@@ -1155,7 +1938,27 @@ bool Analyzer::hearingPowers (const Part& part, int e, std::vector<double>& powe
         return false;
     const size_t comps = h.hz.size (), stride = comps * 3;
     std::fill (hearSums_.begin (), hearSums_.end (), 0.0f);
-    uint32_t count[2] = {0, 0};
+    // after the master's processing: the frames that came with the tap's, and the part's own sums
+    // on those frames, to set them to all the window's. That window ends at the part's newest frame
+    // that came with the tap's (the tap's frames come late: kTapWaitSeconds), as many frames back.
+    bool after = e >= 0 && tap_ != kSceneNoSlot && est_.tapOn () && part.afterSerial == h.serial && part.hopCount > 0 &&
+                 part.afterHas.size () == static_cast<size_t> (kFramesKept) && part.hearAfter.size () == static_cast<size_t> (kFramesKept) * stride;
+    uint64_t back = 0;
+    if (after)
+    {
+        const int64_t now = part.windowsNow (), lag = afterLag (part, now);
+        after = lag >= 0;
+        while (after && back < hi - lo)
+        {
+            const FrameLite& f = part.frames[static_cast<size_t> ((hi - 1 - back) % kFramesKept)];
+            if (f.running + static_cast<int64_t> (f.size) <= now - lag)
+                break;
+            ++back;
+        }
+    }
+    const uint64_t oldest = std::max ({part.hearFrom, part.framesFrom, hi - std::min<uint64_t> (hi, kFramesKept)});
+    const uint64_t afterLo = lo - std::min (back, lo - oldest), afterHi = hi - back;
+    uint32_t count[2] = {0, 0}, with[2] = {0, 0}, afterCount[2] = {0, 0};
     for (uint64_t i = lo; i < hi; ++i)
     {
         const size_t at = static_cast<size_t> (i % kFramesKept);
@@ -1166,8 +1969,30 @@ bool Analyzer::hearingPowers (const Part& part, int e, std::vector<double>& powe
         for (size_t k = 0; k < stride; ++k)
             sum[k] += row[k];
     }
+    for (uint64_t i = afterLo; after && i < afterHi; ++i)
+    {
+        const size_t at = static_cast<size_t> (i % kFramesKept);
+        const int half = (part.frames[at].flags & kFlagOtherHalf) ? 1 : 0;
+        ++afterCount[half];
+        const float* row = part.hear.data () + at * stride;
+        float* sx = hearSums_.data () + (6 + static_cast<size_t> (half)) * stride;
+        for (size_t k = 0; k < stride; ++k)
+            sx[k] += row[k];
+        if (!part.afterHas[at])
+            continue;
+        ++with[half];
+        const float* ra = part.hearAfter.data () + at * stride;
+        float* sa = hearSums_.data () + (2 + static_cast<size_t> (half)) * stride;
+        float* so = hearSums_.data () + (4 + static_cast<size_t> (half)) * stride;
+        for (size_t k = 0; k < stride; ++k)
+        {
+            sa[k] += ra[k];
+            so[k] += row[k];
+        }
+    }
     if (count[0] == 0 || count[1] == 0)
         return false;
+    after = after && with[0] > 0 && with[1] > 0 && with[0] >= kTapAfterShare * afterCount[0] && with[1] >= kTapAfterShare * afterCount[1];
     // a Hann frame's one-sided power sum S is a mean square of 16 S / (3 N^2)
     const double unit = Hearing::powerAt (16.0 / (3.0 * static_cast<double> (h.size) * h.size), listeningDb_);
     const double w0 = unit / count[0], w1 = unit / count[1];
@@ -1180,14 +2005,38 @@ bool Analyzer::hearingPowers (const Part& part, int e, std::vector<double>& powe
         const double pr = s0[3 * c + 1] * w0 + s1[3 * c + 1] * w1;
         const double cx = s0[3 * c + 2] * w0 + s1[3 * c + 2] * w1;
         double p = pl + pr;
-        if (e >= 0)
+        bool done = false;
+        if (after)
+        {
+            // each half's sums after the processing, set to all the frames of their window (the
+            // one that ends with the tap's) by the part's own, as a mean over those frames
+            double q = 0.0;
+            for (int half = 0; half < 2 && q >= 0.0; ++half)
+            {
+                const float* sa = hearSums_.data () + (2 + static_cast<size_t> (half)) * stride;
+                const float* so = hearSums_.data () + (4 + static_cast<size_t> (half)) * stride;
+                const float* sw = hearSums_.data () + (6 + static_cast<size_t> (half)) * stride;
+                const double ownWith = static_cast<double> (so[3 * c]) + so[3 * c + 1], ownAll = static_cast<double> (sw[3 * c]) + sw[3 * c + 1];
+                if (ownWith > 0.0)
+                    q += unit / afterCount[half] * (static_cast<double> (sa[3 * c]) + sa[3 * c + 1]) * ownAll / ownWith;
+                else if (ownAll > 0.0)
+                    q = -1.0; // it sounded only in frames without the tap's: as before the processing
+            }
+            if (q >= 0.0)
+            {
+                p = q;
+                done = true;
+            }
+        }
+        if (e >= 0 && !done)
         {
             const int b = h.band[c];
             p = 0.0;
             for (int side = 0; side < 2; ++side)
             {
-                const double a = est_.gain (e, side, b, 0), g = est_.gain (e, side, b, 1);
-                p += a * a * pl + g * g * pr + 2.0 * a * g * cx;
+                double pw[3];
+                est_.power (e, side, b, pw);
+                p += pw[0] * pl + pw[1] * pr + 2.0 * pw[2] * cx;
             }
         }
         power[c] = std::max (p, 0.0);
@@ -1196,7 +2045,7 @@ bool Analyzer::hearingPowers (const Part& part, int e, std::vector<double>& powe
 }
 
 // What the ear hears of a part on its own, on its turn: an Estimated part at its level in the mix
-// (through the estimate's gains), any other part (and the mix) at its own level; nothing masking it.
+// (through the estimate's filters), any other part (and the mix) at its own level; nothing masking it.
 void Analyzer::hear (uint32_t index, Part& part, const ScenePart& out)
 {
     const int e = index != 0 && (out.flags & kSceneEstimated) ? est_.find (index) : -1;
@@ -1374,13 +2223,30 @@ void Analyzer::maskFrame (const float* const* feed, const float* mix, int half)
                 }
             continue;
         }
-        const float* g = coverGains_[key].data ();
+        const float* af = tap_ != kSceneNoSlot ? est_.after (e) : nullptr;
+        if (af)
+        {
+            // its power after the master's processing, per bin
+            for (const CoverRun& r : coverRuns_[half])
+                for (uint32_t i = r.from; i < r.to; ++i)
+                {
+                    const float* y = q + 4 * static_cast<size_t> (i);
+                    const float pr = monoRe[i], pi = monoIm[i];
+                    const float qr = y[0] + y[2], qi = y[1] + y[3];
+                    c0[i] = lf * c0[i] + wf * (pr * qr + pi * qi);
+                    c1[i] = lf * c1[i] + wf * (pr * qi - pi * qr);
+                    c2[i] = lf * c2[i] + wf * (qr * qr + qi * qi);
+                    c3[i] = lf * c3[i] + wf * (af[3 * i] + af[3 * i + 1]);
+                }
+            continue;
+        }
+        const float* g = coverPowers_[key].data ();
         for (const CoverRun& r : coverRuns_[half])
         {
-            const float* gb = g + 4 * r.band; // its left and right into the mix's left, then into its right
+            const float* gb = g + 4 * r.band; // its power in the mix from its left, its right, their cross
             uint32_t i = r.from;
 #if MIXDOME_PAIR_SSE2
-            const __m128 aL = _mm_set1_ps (gb[0]), gL = _mm_set1_ps (gb[1]), aR = _mm_set1_ps (gb[2]), gR = _mm_set1_ps (gb[3]);
+            const __m128 pL = _mm_set1_ps (gb[0]), pR = _mm_set1_ps (gb[1]), pC = _mm_set1_ps (2.0f * gb[2]);
             const __m128 keep = _mm_set1_ps (lf), by = _mm_set1_ps (wf);
             for (; i + 4 <= r.to; i += 4)
             {
@@ -1390,12 +2256,12 @@ void Analyzer::maskFrame (const float* const* feed, const float* mix, int half)
                 _MM_TRANSPOSE4_PS (lr, li, rr, ri);
                 const __m128 pr = _mm_loadu_ps (monoRe + i), pi = _mm_loadu_ps (monoIm + i);
                 const __m128 qr = _mm_add_ps (lr, rr), qi = _mm_add_ps (li, ri);
-                const __m128 lre = _mm_add_ps (_mm_mul_ps (aL, lr), _mm_mul_ps (gL, rr)), lim = _mm_add_ps (_mm_mul_ps (aL, li), _mm_mul_ps (gL, ri));
-                const __m128 rre = _mm_add_ps (_mm_mul_ps (aR, lr), _mm_mul_ps (gR, rr)), rim = _mm_add_ps (_mm_mul_ps (aR, li), _mm_mul_ps (gR, ri));
                 const __m128 v0 = _mm_add_ps (_mm_mul_ps (pr, qr), _mm_mul_ps (pi, qi));
                 const __m128 v1 = _mm_sub_ps (_mm_mul_ps (pr, qi), _mm_mul_ps (pi, qr));
                 const __m128 v2 = _mm_add_ps (_mm_mul_ps (qr, qr), _mm_mul_ps (qi, qi));
-                const __m128 v3 = _mm_add_ps (_mm_add_ps (_mm_mul_ps (lre, lre), _mm_mul_ps (lim, lim)), _mm_add_ps (_mm_mul_ps (rre, rre), _mm_mul_ps (rim, rim)));
+                const __m128 ll = _mm_add_ps (_mm_mul_ps (lr, lr), _mm_mul_ps (li, li)), rr2 = _mm_add_ps (_mm_mul_ps (rr, rr), _mm_mul_ps (ri, ri));
+                const __m128 lrc = _mm_add_ps (_mm_mul_ps (lr, rr), _mm_mul_ps (li, ri));
+                const __m128 v3 = _mm_add_ps (_mm_add_ps (_mm_mul_ps (pL, ll), _mm_mul_ps (pR, rr2)), _mm_mul_ps (pC, lrc));
                 _mm_storeu_ps (c0 + i, _mm_add_ps (_mm_mul_ps (keep, _mm_loadu_ps (c0 + i)), _mm_mul_ps (by, v0)));
                 _mm_storeu_ps (c1 + i, _mm_add_ps (_mm_mul_ps (keep, _mm_loadu_ps (c1 + i)), _mm_mul_ps (by, v1)));
                 _mm_storeu_ps (c2 + i, _mm_add_ps (_mm_mul_ps (keep, _mm_loadu_ps (c2 + i)), _mm_mul_ps (by, v2)));
@@ -1407,12 +2273,11 @@ void Analyzer::maskFrame (const float* const* feed, const float* mix, int half)
                 const float* y = q + 4 * static_cast<size_t> (i);
                 const float pr = monoRe[i], pi = monoIm[i];
                 const float qr = y[0] + y[2], qi = y[1] + y[3];
-                const float lre = gb[0] * y[0] + gb[1] * y[2], lim = gb[0] * y[1] + gb[1] * y[3]; // into the mix's left
-                const float rre = gb[2] * y[0] + gb[3] * y[2], rim = gb[2] * y[1] + gb[3] * y[3]; // and right
                 c0[i] = lf * c0[i] + wf * (pr * qr + pi * qi);
                 c1[i] = lf * c1[i] + wf * (pr * qi - pi * qr);
                 c2[i] = lf * c2[i] + wf * (qr * qr + qi * qi);
-                c3[i] = lf * c3[i] + wf * (lre * lre + lim * lim + rre * rre + rim * rim);
+                c3[i] = lf * c3[i] + wf * (gb[0] * (y[0] * y[0] + y[1] * y[1]) + gb[1] * (y[2] * y[2] + y[3] * y[3]) +
+                                           2.0f * gb[2] * (y[0] * y[2] + y[1] * y[3]));
             }
         }
     }
