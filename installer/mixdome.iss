@@ -2,10 +2,11 @@
 ; Copyright (C) 2026 VerkCoding
 ;
 ; MixDome's installer, for Inno Setup 7. The VST3 bundle goes into the folder every
-; host scans, C:\Program Files\Common Files\VST3; the user guide (README.md), the licence and the notices go
-; into Program Files\MixDome with the uninstaller. tools/package.py builds it and passes:
+; host scans, C:\Program Files\Common Files\VST3; the user guide (README.md, and README.vi.md in Vietnamese,
+; with its pictures in docs\images), the licence and the notices go into Program Files\MixDome with the
+; uninstaller. tools/package.py builds it and passes:
 ;
-;   /DMixDomeVersion=0.0.2  /DBundle=<the built MixDome.vst3>  /DRepo=<this repository>  /O<out>
+;   /DMixDomeVersion=0.0.2.5  /DBundle=<the built MixDome.vst3>  /DRepo=<this repository>  /O<out>
 ;
 ; Administrator rights by default. /CURRENTUSER on Setup's command line installs for the current
 ; user alone (the bundle into %LOCALAPPDATA%\Programs\Common\VST3): for the tests, which then
@@ -56,11 +57,13 @@ WizardStyle=modern
 
 [Messages]
 WelcomeLabel2=This will install [name/ver] on your computer: the VST3 plug-ins MixDome Node and MixDome Stage, into the folder every DAW scans for VST3 plug-ins.%n%nPlease close your DAW before you go on.
-FinishedLabelNoIcons=Setup has finished installing [name] on your computer.%n%nOpen your DAW and let it find the plug-ins (REAPER: Preferences, Plug-ins, VST, Re-scan; Cubase and Studio Pro look when they start). They are listed under VerkCoding: MixDome Node goes last on each track, MixDome Stage on the master before any processing there, and one more Node last on the master, set to After master, shows the mix as heard after that processing. The user guide, README.md, is in the MixDome folder under Program Files.
+FinishedLabelNoIcons=Setup has finished installing [name] on your computer.%n%nOpen your DAW and let it find the plug-ins (REAPER: Preferences, Plug-ins, VST, Re-scan; Cubase and Studio Pro look when they start). They are listed under VerkCoding: MixDome Node goes last on each track, MixDome Stage on the master before any processing there, and one more Node last on the master, set to After master, shows the mix as heard after that processing. The user guide, README.md (in Vietnamese, README.vi.md), is in the MixDome folder under Program Files.
 
 [Files]
 Source: "{#Bundle}\*"; DestDir: "{autocf}\VST3\MixDome.vst3"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#Repo}\README.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#Repo}\README.vi.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#Repo}\docs\images\*"; DestDir: "{app}\docs\images"; Flags: ignoreversion
 Source: "{#Repo}\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
 Source: "{#Repo}\THIRD_PARTY_NOTICES.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Bundle}\PlugIn.ico"; DestDir: "{app}"; DestName: "MixDome.ico"; Flags: ignoreversion

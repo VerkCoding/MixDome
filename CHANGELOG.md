@@ -1,6 +1,19 @@
 # Changelog
 
-## 0.0.2 (beta), not yet released
+## 0.0.2.5 (beta), 2026-12-13
+
+The window only: the analysis and its figures are those of 0.0.2.
+
+- Vietnamese beside English, for every text of the window, under *Settings > Language*: English, Tiếng Việt, or Windows' display language (the default). In Vietnamese, numbers take a decimal comma, as in 1,38 kHz. The user guide in Vietnamese, README.vi.md, comes with README.md in the installer and the zip.
+- Two more themes under *Settings > Theme*: Pure black and Pure white, with the accents and part colours of Dark and Light on a plain black or white ground.
+- Nothing in the window moves as the figures change. The status, the point and the figure each have a place of their own in the top bar. The mix's own numbers and the notices share one line under it. In the panel, the editor, the details and the list each have a height of their own, the details' figures always in the same cells and the list's columns at fixed widths. Labels on the stage keep their side, and a label left out for want of room comes back only after it has had room for half a second.
+- The list in the DAW's track order by default, so that a row never moves; *Order > Nearest* sorts by level in the mix as before. A part silent, not heard yet or under *Hide under* keeps its row, dimmed.
+- The selected part's name, colour and role at the top of the panel, in place and greyed out while no part is selected.
+- In a window under 520 pixels high the panel scrolls as a whole; under 760 pixels wide the status, the point and the figure take a second row of the top bar.
+- Pictures of the four themes and a short video of the window in the user guide, in both languages, and with it in the installer and the zip.
+- Tested in REAPER 7.86 on Windows 11.
+
+## 0.0.2 (beta), 2026-12-09
 
 - Hearing, a second measure of height and now the default: where the ear finds a part's loudness, after the ear's sensitivity to each frequency at your listening level (Moore and Glasberg's loudness model, behind ISO 532-2). Signal, the spectral centre as before, is one click away in the top bar. The list's Centre column follows the choice, and a part's details give both, with its loudness, where the middle half of it lies, and its loudness per octave band.
 - *Listening* under Settings: Quiet, Normal or Loud, Normal being pink noise at -20 dBFS heard at 83 dB SPL.

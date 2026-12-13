@@ -36,7 +36,7 @@ endif()
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")           # the same for MixDome's own code
 
 project(MixDome
-    VERSION 0.0.2.0
+    VERSION 0.0.2.5
     DESCRIPTION "MixDome: the stage of a mix, read and drawn in 3D"
 )
 

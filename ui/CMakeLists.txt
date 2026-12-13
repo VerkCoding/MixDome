@@ -9,6 +9,7 @@ set(mixdome_page_files
     index.html
     stage.js
     stage_map.js
+    strings.js
     vendor/three/three.module.min.js
     vendor/three/LICENSE
 )

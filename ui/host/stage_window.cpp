@@ -58,53 +58,99 @@ constexpr auto kStartWait = std::chrono::seconds (20);                 // a WebV
 constexpr const wchar_t* kClassName = L"MixDomeStageHost3";
 int liveWindows = 0; // the UI thread's own count: the window class goes when the last window does
 
-// The page's theme as it last told a window (mixdomeTheme), for painting the window in the page's
-// background before WebView2 has drawn the page. Kept in %LOCALAPPDATA%\MixDome\stage-theme, so a
-// window opened later, in this process or another, starts in it. UI thread only.
-int themeLight = -1; // -1 not read yet, 0 dark, 1 light
+// The page's theme and language as it last told a window (mixdomeTheme, mixdomeLanguage): the
+// theme for painting the window in the page's background before WebView2 has drawn the page, the
+// language for the window's own words when WebView2 cannot start. Each kept as its name in a file
+// in %LOCALAPPDATA%\MixDome (stage-theme, stage-language), so a window opened later, in this
+// process or another, starts in it. UI thread only.
+const char* const kThemes[] = { "dark", "light", "black", "white" };   // as the page names them
+const COLORREF kThemeGround[] = { RGB (0x16, 0x14, 0x06), RGB (0xf2, 0xe9, 0xd0), RGB (0x00, 0x00, 0x00), RGB (0xff, 0xff, 0xff) }; // --bg
+const COLORREF kThemeInk[] = { RGB (0xf6, 0xee, 0xda), RGB (0x29, 0x27, 0x16), RGB (0xf2, 0xf2, 0xf2), RGB (0x14, 0x14, 0x14) };    // --ink
+const char* const kLanguages[] = { "en", "vi" };
+int themeNow = -1;    // -1 not read yet, else an index into kThemes
+int languageNow = -1; // -1 not read yet, else an index into kLanguages
 
-std::wstring themeFile ()
+std::wstring settingFile (const wchar_t* name)
 {
     PWSTR base = nullptr;
     std::wstring file;
     if (SHGetKnownFolderPath (FOLDERID_LocalAppData, KF_FLAG_CREATE, nullptr, &base) == S_OK && base)
-        file = std::wstring (base) + L"\\MixDome\\stage-theme";
+        file = std::wstring (base) + L"\\MixDome\\" + name;
     CoTaskMemFree (base);
     return file;
 }
 
-bool lightTheme ()
+// the index of the name the file holds among names, or -1 (no file, or a name not known)
+template <size_t N>
+int readSetting (const wchar_t* fileName, const char* const (&names)[N])
 {
-    if (themeLight < 0)
-    {
-        themeLight = 0;
-        const std::wstring file = themeFile ();
-        FILE* f = nullptr;
-        if (!file.empty () && _wfopen_s (&f, file.c_str (), L"rb") == 0 && f)
-        {
-            char text[8] = {};
-            fread (text, 1, sizeof (text) - 1, f);
-            fclose (f);
-            themeLight = std::strncmp (text, "light", 5) == 0 ? 1 : 0;
-        }
-    }
-    return themeLight == 1;
+    const std::wstring file = settingFile (fileName);
+    FILE* f = nullptr;
+    if (file.empty () || _wfopen_s (&f, file.c_str (), L"rb") != 0 || !f)
+        return -1;
+    char text[16] = {};
+    fread (text, 1, sizeof (text) - 1, f);
+    fclose (f);
+    for (size_t i = 0; i < N; ++i)
+        if (std::strncmp (text, names[i], std::strlen (names[i])) == 0)
+            return static_cast<int> (i);
+    return -1;
 }
 
-// true when it changed; the folder is there, made with WebView2's (webViewDataFolder)
-bool setLightTheme (bool light)
+// the folder is there, made with WebView2's (webViewDataFolder)
+void writeSetting (const wchar_t* fileName, const char* name)
 {
-    if (lightTheme () == light)
-        return false;
-    themeLight = light ? 1 : 0;
-    const std::wstring file = themeFile ();
+    const std::wstring file = settingFile (fileName);
     FILE* f = nullptr;
     if (!file.empty () && _wfopen_s (&f, file.c_str (), L"wb") == 0 && f)
     {
-        fputs (light ? "light" : "dark", f);
+        fputs (name, f);
         fclose (f);
     }
-    return true;
+}
+
+int theme ()
+{
+    if (themeNow < 0)
+        themeNow = std::max (0, readSetting (L"stage-theme", kThemes));
+    return themeNow;
+}
+
+// true when it changed; a name not known changes nothing
+bool setTheme (std::string_view name)
+{
+    for (int i = 0; i < 4; ++i)
+        if (name == kThemes[i])
+        {
+            if (theme () == i)
+                return false;
+            themeNow = i;
+            writeSetting (L"stage-theme", kThemes[i]);
+            return true;
+        }
+    return false;
+}
+
+// Vietnamese when the page last said so, or before it ever has, when Windows' display language is
+int language ()
+{
+    if (languageNow < 0)
+    {
+        languageNow = readSetting (L"stage-language", kLanguages);
+        if (languageNow < 0)
+            languageNow = PRIMARYLANGID (GetUserDefaultUILanguage ()) == LANG_VIETNAMESE ? 1 : 0;
+    }
+    return languageNow;
+}
+
+void setLanguage (std::string_view name)
+{
+    for (int i = 0; i < 2; ++i)
+        if (name == kLanguages[i] && language () != i)
+        {
+            languageNow = i;
+            writeSetting (L"stage-language", kLanguages[i]);
+        }
 }
 
 HINSTANCE thisModule ()
@@ -194,16 +240,19 @@ struct StageWindow::Impl
             HDC dc = BeginPaint (h, &ps);
             RECT r;
             GetClientRect (h, &r);
-            const bool light = lightTheme ();
-            HBRUSH bg = CreateSolidBrush (light ? RGB (0xf2, 0xe9, 0xd0) : RGB (0x16, 0x14, 0x06)); // the page's own background (--bg)
+            const int th = theme ();
+            HBRUSH bg = CreateSolidBrush (kThemeGround[th]); // the page's own background
             FillRect (dc, &r, bg);
             DeleteObject (bg);
             if (self && self->failed)
             {
                 SetBkMode (dc, TRANSPARENT);
-                SetTextColor (dc, light ? RGB (0x29, 0x27, 0x16) : RGB (0xf6, 0xee, 0xda)); // the page's text (--ink)
-                const wchar_t* text = L"The stage needs Microsoft Edge WebView2, which could not be started.\n"
-                                      L"Install Microsoft's WebView2 Runtime, then open this window again.";
+                SetTextColor (dc, kThemeInk[th]); // the page's text
+                const wchar_t* text = language () == 1
+                    ? L"Cửa sổ Stage cần Microsoft Edge WebView2, nhưng không khởi động được.\n"
+                      L"Hãy cài Microsoft WebView2 Runtime, rồi mở lại cửa sổ này."
+                    : L"The stage needs Microsoft Edge WebView2, which could not be started.\n"
+                      L"Install Microsoft's WebView2 Runtime, then open this window again.";
                 RECT t = r; // the text's height at this width, to centre it
                 DrawTextW (dc, text, -1, &t, DT_CENTER | DT_WORDBREAK | DT_CALCRECT);
                 RECT d = r;
@@ -358,8 +407,13 @@ struct StageWindow::Impl
             return choc::value::createBool (args.size () > 0 && setFocus (args[0]));
         });
         wv.bind ("mixdomeTheme", [this] (const choc::value::ValueView& args) -> choc::value::Value {
-            if (setLightTheme (args.size () > 0 && args[0].getWithDefault<bool> (false)) && host)
+            if (args.size () > 0 && args[0].isString () && setTheme (args[0].getString ()) && host)
                 InvalidateRect (host, nullptr, FALSE);
+            return {};
+        });
+        wv.bind ("mixdomeLanguage", [] (const choc::value::ValueView& args) -> choc::value::Value {
+            if (args.size () > 0 && args[0].isString ())
+                setLanguage (args[0].getString ());
             return {};
         });
         wv.navigate ({});

@@ -1,6 +1,12 @@
 # MixDome
 
+English | [Tiếng Việt](README.vi.md)
+
 MixDome shows the stage of your mix in 3D while it plays: where each part sits from left to right, how high it sits in frequency, its level in the mix, and how wide it is. It also says how sure it is of these numbers, and draws a part in full only when it is sure.
+
+[![The Stage's window while a song plays: the stage in 3D, the trumpet selected, then the Top and Front views](docs/images/stage-en.webp)](docs/images/stage-en.mp4)
+
+*Twenty seconds of a song in REAPER, without sound ([as a video](docs/images/stage-en.mp4)). Every track and return has a Node, and one more sits last on the master, so the stage shows the parts as heard. The dynamics on the song's buses are bypassed here, because the Stage [cannot follow them yet](#known-limits).*
 
 It is two VST3 plug-ins in one file:
 
@@ -9,7 +15,7 @@ It is two VST3 plug-ins in one file:
 
 MixDome never changes your audio, your mix or your project. It runs only on your computer, sends nothing over the network and needs no account. It is free and open source software under the AGPL-3.0.
 
-Version 0.0.2 is a beta for Windows. It was tested in REAPER, and version 0.0.1 also in Cubase and Fender Studio Pro (see [Hosts](#hosts)). Other DAWs that load VST3 plug-ins should work, and reports of how they do are welcome.
+Version 0.0.2.5 is a beta for Windows. It changes only the window of 0.0.2: Vietnamese beside English, two more themes, and a layout in which nothing moves as the figures change. It was tested in REAPER, and version 0.0.1 also in Cubase and Fender Studio Pro (see [Hosts](#hosts)). Other DAWs that load VST3 plug-ins should work, and reports of how they do are welcome.
 
 VST and Cubase are trademarks of Steinberg Media Technologies GmbH. REAPER is a trademark of Cockos Incorporated. Other product names are trademarks of their owners. MixDome is not made by any of these companies.
 
@@ -46,7 +52,7 @@ VST and Cubase are trademarks of Steinberg Media Technologies GmbH. REAPER is a 
 
 ## Install
 
-With the installer: close your DAW, then run `MixDome-0.0.2-setup.exe`. It needs administrator rights and puts `MixDome.vst3` in `C:\Program Files\Common Files\VST3`, the folder every DAW scans. The DAW must be closed because Windows does not let a program replace a plug-in that another program has loaded.
+With the installer: close your DAW, then run `MixDome-0.0.2.5-setup.exe`. It needs administrator rights and puts `MixDome.vst3` in `C:\Program Files\Common Files\VST3`, the folder every DAW scans. The DAW must be closed because Windows does not let a program replace a plug-in that another program has loaded.
 
 This beta is not signed, so Windows may show "Windows protected your PC" when you run the installer. If you downloaded it from MixDome's GitHub page, choose *More info*, then *Run anyway*.
 
@@ -136,7 +142,7 @@ A part's details may also carry these marks:
 
 ## The top bar
 
-From left to right, the top bar shows the status, the point the stage is measured at, how much of the mix the Nodes explain and the mix's own numbers, then the buttons.
+From left to right, the top bar shows the status, the point the stage is measured at and how much of the mix the Nodes explain, then the buttons. Each has a place of its own, whose width depends only on the window's width, so nothing in the bar moves while the music plays.
 
 The status counts the parts, for example "10 parts heard, 2 measuring, 1 not drawn": the parts heard now, how many of them are still being measured, and how many are not drawn because they lie more than *Hide under* below the loudest part (see [The window](#the-window)). It may also say:
 
@@ -154,67 +160,74 @@ The point names where the stage's numbers are measured:
 
 The figure, for example "97 % explained by the Nodes", is how much of the mix's power the parts with a Node explain. The rest is sound from no Node: a track or return without one, noise, or an effect that changes over time, like a modulated reverb or a doubler. It is close to 100 % when every track and return that plays has a Node. It turns from green to amber under 85 % and to red under 60 %. While most parts heard are still being measured, it reads "measuring", since it reads low by itself then. It also reads low for a while after parts begin, until MixDome has fitted them.
 
-The mix's own numbers follow, for example "Mix: centred, 64 % wide, heard centre 1.20 kHz", or "Mix as heard" with an After master Node. While the list is open, its first row gives them instead.
+A line under the top bar gives the mix's own numbers, for example "Mix: centred, 64 % wide, heard centre 1.20 kHz", or "Mix as heard" with an After master Node. While the DAW renders, it says that the stage comes back when the DAW plays again. While the DAW plays faster or slower than normal, it says "The host plays at another rate": the mix cannot be lined up with the tracks, so every part is shown as it sounds on its own track.
 
-While the DAW plays faster or slower than normal, the top bar says "The host plays at another rate": the mix cannot be lined up with the tracks, so every part is shown as it sounds on its own track.
+A notice takes the same line, marked "!", with its first sentence:
 
-A notice may open under the top bar:
-
-- After processing the Stage cannot follow: what it may be, and what to do.
+- Processing after the Nodes moves the levels in a way the Stage cannot follow: what it may be, and what to do.
 - Much of the mix comes from no Node.
 - "The Nodes explain only 52 % of the mix": the figure has stayed under 60 % for 6 seconds while the parts were settled.
 
-*Hide* closes a notice until its cause comes back.
+*More* opens the whole notice under the line, and *Hide* closes the notice until its cause comes back.
 
-In a narrow window, such as the plug-in's window as it opens, the point reads "As heard", "Before processing" or "Processing not followed", the figure reads "94 % explained", the status gives only the parts heard, and Settings, List and About show their icons. Each tooltip gives the whole.
+In a narrow window, such as the plug-in's window as it opens, the point reads "As heard", "Before processing" or "Processing not followed", the figure reads "94 % explained", the status gives only the parts heard, and Settings, List and About show their icons. Narrower than 760 pixels, the status, the point and the figure take a second row. Each tooltip gives the whole.
 
 ## A part's details
 
-Point at a part, on the stage or in the list, or click it, to see its details at the top of the panel on the right.
+The panel on the right has three areas, one under the other, each of its own height: the selected part's name, colour and role; the numbers of the part under the mouse, or of the selected part; and [the list](#the-list). Nothing in one area moves another.
 
-| Line | What it gives |
+Point at a part, on the stage or in the list, or click it, to see its numbers. They are always in the same places:
+
+| Figure | What it gives |
 |---|---|
 | Heard at | Left or right, in degrees from the centre. |
 | Width | 0 % for a point, 100 % from speaker to speaker. |
-| Level in the mix | The part against the whole mix, in dB. |
-| Heard out | How far its level stands over where the average listener stops picking it out of the mix (see [Hearing and Signal](#hearing-and-signal)). |
+| Level | The part against the whole mix, in dB. |
 | Heard centre | Where the ear hears it: the height in Hearing. |
 | Spectral centre | Where its power lies: the height in Signal. |
+| Loudness | In sones: 2 sones sound twice as loud as 1. |
+| Heard out | How far its level stands over where the average listener stops picking it out of the mix (see [Hearing and Signal](#hearing-and-signal)). |
 | Confidence | How far its numbers stand on the mix itself. It is lower when little of the part's sound reaches the mix, or when another part sounds nearly the same: there MixDome leans on what a mix usually is (a fader, a pan and the same chain for every part) more than on the sound. |
+| Explained | How much of the mix the Nodes explain where this part sounds. |
 
-A value MixDome is not sure of is followed by "measuring", "less sure" or "own".
+A figure MixDome does not have reads "-". Values it is not sure of are set in italic, and a mark beside the name says why: "measuring", "less sure" or "own", or "last heard" for a part that has fallen silent.
 
-Below these:
+Under the figures comes the part's loudness in each octave band, with what covers it (see [Hearing and Signal](#hearing-and-signal)). Below that, in a box that scrolls:
 
-- *Shares its sound with* another part, when the two sound nearly the same in the mix, such as a double, a copy or two microphones on one instrument. Their level together is sure; how it splits between them is less so.
-- The part's loudness in sones (2 sones sound twice as loud as 1), where the middle half of it lies, and its loudness in each octave band, with what covers it (see [Hearing and Signal](#hearing-and-signal)).
-- Where its numbers are measured: in the mix after its fader, pan and width, the buses it goes through and the effects on its way, and after the master's processing when an After master Node is in use.
-- How much of the mix the Nodes explain where this part sounds.
-- The marks and reasons of [Sure and faint parts](#sure-and-faint-parts).
+- the reasons of [Sure and faint parts](#sure-and-faint-parts);
+- whether it is heard out, and the parts that cover it most;
+- *Shares its sound with* another part, when the two sound nearly the same in the mix, such as a double, a copy or two microphones on one instrument. Their level together is sure; how it splits between them is less so;
+- where the middle half of its loudness lies;
+- where its numbers are measured: in the mix after its fader, pan and width, the buses it goes through and the effects on its way, and after the master's processing when an After master Node is in use.
 
-Under the details of the selected part you can:
+At the top of the panel, for the selected part, you can:
 
 - type its name (left empty, it takes the track's name as the DAW gives it);
-- pick its colour, or *track* for the track's colour;
+- pick its colour with the round button, or *track* for the track's colour;
 - set what it is: *Part*, *Bus*, *Return* or *After master*;
 - *Hide* it: it leaves the stage and waits in the list under "Hidden by you", where *Show* puts it back.
 
+While no part is selected these controls stay where they are, greyed out. With the list closed, the name, colour, role and numbers show in a box of fixed size at the bottom left of the window while a part is selected or under the mouse.
+
 ## The list
 
-The panel on the right lists every part with its numbers, nearest first:
+The panel on the right lists every part with its numbers. *Order*, at the top of the list, chooses how:
+
+- *Track* (the default): in the DAW's track order, so a row never moves. A part that falls silent, is not heard yet or lies more than *Hide under* below the loudest part keeps its row, dimmed, with the reason in its tooltip.
+- *Nearest*: by level in the mix, as on the stage. Parts not drawn, silent parts and parts not heard yet follow under their own headings. The order changes at most once a second, and holds still while the mouse is over the list, so a click lands on the row it was aimed at.
 
 | Column | Meaning |
 |---|---|
-| # | Its place in the order: by level in the mix, as on the stage. |
+| # | With *Track*, the track's number, where the DAW gives one. With *Nearest*, the part's place by level. |
 | Part | Its name, in its colour on the stage. |
 | L/R | How far towards a speaker. 100 % is at the speaker; more is beyond it. |
 | Level | Its level in the mix, in dB. The bar runs from -40 dB to 0 dB. |
 | Centre | The heard centre in Hearing, the spectral centre in Signal. |
 | Width | 0 % for a point, 100 % from speaker to speaker. |
 
-The first row is the whole mix, for comparison: the parts' levels are against it. Below the parts heard come, under their own headings, buses and returns, the After master Node, parts not drawn because they are more than *Hide under* below the loudest, silent parts as last heard, parts not heard since the window opened, and parts hidden by you.
+The first row is the whole mix, for comparison: the parts' levels are against it. In either order, buses and returns, the After master Node and parts hidden by you follow under their own headings. The columns keep their widths whatever the numbers.
 
-The list holds still while the mouse is over it, so a click lands on the row it was aimed at, and its order changes at most once a second. Double-click a name to rename the part.
+Double-click a name to rename the part.
 
 ## The master's processing
 
@@ -269,17 +282,26 @@ A return without a Node is sound from no Node: the figure in the top bar reads l
 
 - *3D*, *Top* and *Front* change the view. Drag on the stage to turn it, and use the mouse wheel to move closer or further away.
 - *Signal* and *Hearing* choose what the height means (see [Hearing and Signal](#hearing-and-signal)).
-- *Settings* holds four choices:
+- *Settings* holds five choices:
   - *Response* sets how fast the parts follow the music. Normal places each part by its last half second (left or right, and width) and its last second (height and level). Fast uses half those times, Slow twice.
   - *Listening*: how loud you listen, for Hearing. *Normal* means pink noise at -20 dBFS in one channel plays at 83 dB SPL from its speaker (a common studio calibration); *Quiet* is 10 dB under that and *Loud* 10 dB over.
   - *Hide under*: parts more than this many dB under the loudest part are not drawn, so noise floors and bleed do not clutter the stage. It goes from 20 to 60 dB; the default is 40 dB.
-  - *Theme*: *Dark* (the default), *Light*, or *Windows*, which follows the dark or light setting Windows has for apps.
+  - *Theme*: *Dark* (the default), *Light*, *Pure black*, *Pure white*, or *Windows*, which follows the dark or light setting Windows has for apps. Pure black and Pure white set the same accents and part colours as Dark and Light on a black or a white ground.
+  - *Language*: *English*, *Tiếng Việt* (Vietnamese), or *Windows* (the default), which follows Windows' display language. In Vietnamese, numbers take a decimal comma, as in 1,38 kHz.
 - *List* shows or hides the panel on the right (see [A part's details](#a-parts-details) and [The list](#the-list)).
 - *About* gives a short version of this page. *Show analysis details*, at its end, adds a line under the top bar with the analysis's own numbers, for reports.
 
+The four themes, at the same moment of the same song:
+
+| Dark | Light |
+|---|---|
+| ![The Stage's window in the Dark theme](docs/images/stage-dark-en.png) | ![The Stage's window in the Light theme](docs/images/stage-light-en.png) |
+| **Pure black** | **Pure white** |
+| ![The Stage's window in the Pure black theme](docs/images/stage-black-en.png) | ![The Stage's window in the Pure white theme](docs/images/stage-white-en.png) |
+
 Click a part, on the stage or in the list, to see its numbers, to give it your own name or colour, to mark it as a part, a bus, a return or *After master*, or to hide it. You can also double-click a name in the list to rename it.
 
-Each part starts with its track's name and colour as the DAW gives them. What you set yourself is saved with the project, in that part's MixDome Node, and comes back when you open the project again. The DAW's undo does not undo these settings. *Settings*, the panel and the key are kept for you on this computer, not with the project.
+Each part starts with its track's name and colour as the DAW gives them. What you set yourself is saved with the project, in that part's MixDome Node, and comes back when you open the project again. The DAW's undo does not undo these settings. *Settings*, the panel, the list's order and the key are kept for you on this computer, not with the project.
 
 ## When something looks wrong
 
@@ -302,7 +324,7 @@ A DAW session has one stage. A second MixDome Stage, for example in a second pro
 
 ## Hosts
 
-Version 0.0.2 was tested in REAPER 7.86 on Windows 11. Version 0.0.1 was tested in REAPER 7.85 and 7.86, Cubase LE 15 and Fender Studio Pro 8; the plug-ins meet the host in 0.0.2 as they did in 0.0.1, and the notes below come from those tests.
+Versions 0.0.2 and 0.0.2.5 were tested in REAPER 7.86 on Windows 11. Version 0.0.1 was tested in REAPER 7.85 and 7.86, Cubase LE 15 and Fender Studio Pro 8; the plug-ins meet the host in 0.0.2 as they did in 0.0.1, and the notes below come from those tests.
 
 | Host | Version | Notes |
 |---|---|---|

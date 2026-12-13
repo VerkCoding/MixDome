@@ -10,12 +10,12 @@ Builds Release from clean (`tools\\build.cmd Release`: the core's tests, the plu
 first), then makes, in `dist/`:
 
     MixDome-<v>-setup.exe   the installer (installer/mixdome.iss, Inno Setup 7)
-    MixDome-<v>.zip         MixDome-<v>/: MixDome.vst3/..., README.md, LICENSE.txt,
-                            THIRD_PARTY_NOTICES.md
+    MixDome-<v>.zip         MixDome-<v>/: MixDome.vst3/..., README.md, README.vi.md,
+                            docs/images/..., LICENSE.txt, THIRD_PARTY_NOTICES.md
     MixDome-<v>.sha256      both files' SHA-256, as `sha256sum` prints them
 
-and checks them: every file in the zip; the bundle in it the one just built, byte for byte; the
-version the same in CMakeLists.txt, the module's moduleinfo.json, the installer's own version and
+and checks them: every file in the zip, with each picture and video the user guide shows; the
+bundle in it the one just built, byte for byte; the version the same in CMakeLists.txt, the module's moduleinfo.json, the installer's own version and
 its file name. What the installer puts where is checked by installing it.
 
 The version comes from CMakeLists.txt (0.0.2.0 is written 0.0.2). Inno Setup's compiler from
@@ -37,8 +37,11 @@ ROOT = Path(__file__).resolve().parents[1]
 BUILD = ROOT / "build" / "Release"
 BUNDLE = BUILD / "VST3" / "Release" / "MixDome.vst3"
 DOCS = [(ROOT / "README.md", "README.md"),
+        (ROOT / "README.vi.md", "README.vi.md"),
         (ROOT / "LICENSE", "LICENSE.txt"),
         (ROOT / "THIRD_PARTY_NOTICES.md", "THIRD_PARTY_NOTICES.md")]
+# the user guide's pictures and videos, where its links look for them (the installer takes the same folder)
+DOCS += [(p, f"docs/images/{p.name}") for p in sorted((ROOT / "docs" / "images").iterdir()) if p.is_file()]
 
 
 def version() -> str:
@@ -139,6 +142,10 @@ def check(out: Path, v: str) -> int:
                 bad.append(f"in the zip but not as built: {name}")
         for name in sorted(names - set(want)):
             bad.append(f"in the zip and not expected: {name}")
+    for guide in ("README.md", "README.vi.md"):
+        for link in sorted(set(re.findall(r"\]\((docs/images/[^)]+)\)", (ROOT / guide).read_text(encoding="utf-8")))):
+            if f"{top}/{link}" not in want:
+                bad.append(f"shown in {guide} but not packaged: {link}")
     sums = (out / f"MixDome-{v}.sha256").read_text(encoding="utf-8")
     for p in (setup, zpath):
         if f"{sha256(p)} *{p.name}" not in sums:

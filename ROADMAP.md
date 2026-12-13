@@ -11,7 +11,7 @@ MixDome is built in steps. Each step has one purpose and a check that can be mea
 - Holding up in real sessions: renders, bypass, changes of sample rate and block size, play rates other than 1, up to 256 Nodes, a Stage removed and added again, a crashed helper process.
 - Tested in REAPER, Cubase and Fender Studio Pro on Windows 11; an installer and a zip.
 
-## Built, to be released: 0.0.2 (beta)
+## Done: 0.0.2 (beta)
 
 - Hearing: a part's height where the ear finds its loudness (Moore and Glasberg's model, at a listening level set in Settings), beside Signal, the spectral centre; the height scale 20 Hz to 20 kHz.
 - What covers a part, for the part selected or pointed at: its margin over the rest's threshold per octave band, how far it is heard out against the listeners of a published test, and the parts that cover it most, its own other microphones and buses never among them.
@@ -20,10 +20,36 @@ MixDome is built in steps. Each step has one purpose and a check that can be mea
 - Safe, quick and light: the link read as untrusted input, broken inputs and refused memory survived, nothing done while the host is stopped, the analysis below normal priority, no long step up to 128 parts.
 - A Node's frames moved only by a lag the reading stands clear on, never to a second peak a period of the part away (a bass), and a move after which the part's fit falls undone.
 - The master tap: a Node last on the master, set to After master, through which the Stage shows every part as heard after the master's processing.
-- The page never shows a wrong figure as sure: parts drawn in full only when settled, confident, followed and explained (95 % of the mix where they sound); otherwise faint with the reason. A detector of processing after the Nodes that the Stage cannot follow, told apart from sound from no Node. The top bar names the point the stage shows.
+- Parts drawn as sure only when their figures are: in full only when settled, confident, followed and explained (95 % of the mix where they sound); otherwise faint with the reason. A detector of processing after the Nodes that the Stage cannot follow, told apart from sound from no Node. The top bar names the point the stage shows.
 - Tested in REAPER 7.86 on Windows 11; the user guide reorganised.
 
-## Next: phase, then tone
+## Done: 0.0.2.5 (beta), the window
+
+The window only; the analysis and its figures stay as in 0.0.2.
+
+- Fixed areas, so that nothing in the window moves or jumps as the figures change: in the plug-in's window, with the list shown and a part selected, none of the top bar's chips, the editor, the details' cells or the list's rows and columns moved while a dense song played in REAPER. The list in track order, which never moves, with nearest first a click away. Labels on the stage that keep their side.
+- Vietnamese beside English, in the window and in the user guide, which now has pictures and a short video.
+- Two more themes: Thuần Trắng (pure white) and Thuần Đen (pure black), with Light's and Dark's colours from the same book on a plain ground.
+- Tested in REAPER 7.86 on Windows 11.
+
+## Next: 0.0.3, fixes
+
+What is drawn as sure must be right, so these come before phase.
+
+- The values after the master's processing compared at the same moment of the song for every part, one that rests for a while included. A Node that becomes the After master Node starts with no shift of its own.
+- A part whose polarity is flipped after its Node lined up by the size of its reading, so that a bass is never shifted half a period away; its polarity kept for phase.
+- A part's role (such as After master) kept when its settings cannot be read for a moment.
+- A part's confidence read again as soon as it starts to sound, so that a part that doubles another is never drawn as sure on an old figure.
+- The detector of processing after the Nodes tested on bus compressors: one led by a loud part, and while parts enter every few seconds.
+- The faint start: on one song in REAPER every part stayed faint for about 40 seconds of playing after playback began, and turned faint again when a loop jumped back to its start, with no dynamics left on the buses. The cause found, and the wait shortened if nothing after the Nodes calls for it.
+- The link: two Nodes that claim a free place at the same moment never share it; a process that stops halfway through writing a part's settings never blocks the others; the analysis stops at once when the Stage is removed.
+- The page reloaded by itself when its WebView2 process fails or the page itself fails.
+- More than 256 parts measured, then bounded or written down; after refused memory, the next tries spaced out.
+- Nodes on a free timeline left out of the estimate, so that no frame of the mix waits for them.
+- Hearing's turns shared among the parts that sound.
+- Bus compressors measured (gentle, heavy, parallel), to decide whether a Node last on a bus as its tap comes before phase.
+
+## After them: phase, then tone
 
 - Phase: for the parts that share sound (two microphones of one source, a DI and its amplifier, bleed between microphones), how each pair sums in each band, as it is and as it would in phase, with the delay and polarity where a single delay explains it; and what each part and the mix lose when summed to mono. Measured and shown only: MixDome changes nothing in the mix.
 - Tone (EQ), after phase: what MixDome can show of each part's spectrum beside the mix's, of where the parts crowd each other, and of what processing after a Node does to a part's tone. Its contents are decided before any of it is built.
@@ -33,7 +59,7 @@ MixDome is built in steps. Each step has one purpose and a check that can be mea
 - Faster to be sure again after the Stage is moved back before processing it had been placed after (about 40 seconds of playing now).
 - The notice for a reverb or delay return without a Node named as sound from no Node: the Stage now often calls it processing after the Nodes (the parts are drawn faint either way, and the notice says a return without a Node can look the same).
 - Two parts of nearly the same sound that begin together (two piano parts in an intro) fitted faster: from a cold start the estimate takes about 20 seconds now.
-- A sturdier window: WebView2's loader linked into the plug-in instead of loaded from memory, and the page reloaded by itself when its WebView2 process fails.
+- A sturdier window: WebView2's loader linked into the plug-in instead of loaded from memory.
 - A steadier picture of parts that move a lot from one moment to the next: the left and right of a kick, and the width of overheads and effect returns.
 - A truth check on a real mix for the errors still seen there: kick and bass microphones a few degrees off centre, two snare tracks of one snare, and the width of overheads.
 - Code signing for the installer and the plug-in (SignPath Foundation, with builds on GitHub's runners from the public repository).
