@@ -78,5 +78,22 @@ double ddotAvx2 (const double* a, const double* b, int n) noexcept;
 
 DdotKernel bestDdot () noexcept;
 
+// Two answers taken from what is left of a row: a -= p x and b -= q x, x, a and b complex values side
+// by side, p and q complex numbers {Re, Im}; len: the floats used, a multiple of 8
+using LessKernel = void (*) (float* a, float* b, const float* x, int len, const float* p, const float* q) noexcept;
+
+void lessPlain (float* a, float* b, const float* x, int len, const float* p, const float* q) noexcept;
+void lessAvx2 (float* a, float* b, const float* x, int len, const float* p, const float* q) noexcept;
+
+LessKernel bestLess () noexcept;
+
+// out = {a . a, b . b, a . b}; len a multiple of 8
+using LeftKernel = void (*) (const float* a, const float* b, int len, double* out) noexcept;
+
+void leftPlain (const float* a, const float* b, int len, double* out) noexcept;
+void leftAvx2 (const float* a, const float* b, int len, double* out) noexcept;
+
+LeftKernel bestLeft () noexcept;
+
 } // namespace Gram
 } // namespace MixDome

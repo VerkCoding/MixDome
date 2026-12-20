@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 VerkCoding
 //
-// The control part of both plug-ins: the bypass parameter (flagged so that hosts tie their own
+// The control part of every plug-in: the bypass parameter (flagged so that hosts tie their own
 // bypass button to it); the track's name and colour from the host, handed to the processor;
-// the Stage's window. The Node has no window.
+// the Stage's window. The others have no window.
 
 #pragma once
 

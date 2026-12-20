@@ -56,7 +56,7 @@ TEST_CASE ("link: the layout")
     CHECK (kSceneBytes >= sizeof (Scene));
     CHECK (kViewerBytes >= sizeof (Viewer));
     CHECK (kViewerAt % kLinkPage == 0);
-    CHECK (Link::nameFor (1234) == "Local\\MixDome-9-1234");
+    CHECK (Link::nameFor (1234) == "Local\\MixDome-11-1234");
 
     const std::shared_ptr<Link> link = testLink ("layout");
     CHECK (link->header ().magic.load () == kLinkMagic);
@@ -348,6 +348,33 @@ TEST_CASE ("link: made active, an instance takes its slot over from one of this 
     REQUIRE (at == 3);
     link->slot (3).pid.store (0xFFFFFFF0u);
     CHECK (link->takeOverNode (n6.token, n5.id) == -1);
+}
+
+TEST_CASE ("link: Bus First and Bus Last have slots among the Nodes', each of its own kind")
+{
+    const std::shared_ptr<Link> link = testLink ("buses");
+    Instance node, first, last, other;
+    REQUIRE (link->claimNode (node.token, node.id) == 1);
+    REQUIRE (link->claimNode (first.token, first.id, kSlotFirst) == 2);
+    REQUIRE (link->claimNode (last.token, last.id, kSlotLast) == 3);
+    CHECK (link->slot (1).kind.load () == kSlotNode);
+    CHECK (link->slot (2).kind.load () == kSlotFirst);
+    CHECK (link->slot (3).kind.load () == kSlotLast);
+    CHECK (kindOnStage (kSlotStage));
+    CHECK (kindOnStage (kSlotNode));
+    CHECK_FALSE (kindOnStage (kSlotNone));
+    CHECK_FALSE (kindOnStage (kSlotFirst));
+    CHECK_FALSE (kindOnStage (kSlotLast));
+    CHECK_FALSE (kindOnStage (99));
+    // taken over by its own kind only
+    CHECK (link->takeOverNode (other.token, first.id) == -1);
+    CHECK (link->takeOverNode (other.token, first.id, kSlotLast) == -1);
+    CHECK (link->takeOverNode (other.token, first.id, kSlotFirst) == 2);
+    CHECK (link->slot (2).kind.load () == kSlotFirst);
+    // and given back, the slot is anybody's
+    link->release (3, last.token);
+    CHECK (link->claimNode (last.token, last.id) == 3);
+    CHECK (link->slot (3).kind.load () == kSlotNode);
 }
 
 TEST_CASE ("link: watching without a clock")

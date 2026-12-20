@@ -5,6 +5,8 @@
 //           [--json] [--watch <seconds>] [--config <slot> <frame offset>] [--set <slot> <settings>]
 //           [--response fast|normal|slow] [--listening quiet|normal|loud] [--focus <slot>|none]
 //           [--hold-settings <slot>] [--out <file>] [--scene] [--viewer]
+//           [--sound <seconds> [--sound-to <folder>]] [--parents <seconds>]
+//           [--beside <seconds> [--share <of a core>] [--light <seconds>]]
 //
 // Opens a DAW session's link from outside (it never makes one) and prints every slot in use:
 // whose it is, how many records it has written, its newest hop and frame. With --watch it
@@ -25,19 +27,41 @@
 // selects (none: no part). --hold-settings takes a slot's lock on what
 // the user set and exits without giving it back, as a writer whose process ended halfway would:
 // the next writer gives up after a bounded wait, and the slot is cleared when claimed
-// again.
+// again. --sound takes, for that many seconds, the sound every slot keeps (core/link/sound.h) as a
+// thread of the Stage would, and prints for each what came: blocks, frames, silent ones, frames lost, and how
+// often the host's position or the copying broke off. With --sound-to it also writes, into a
+// folder that is there, <slot>.f32 (left and right by turns, as float) and <slot>.blocks (the
+// SoundBlocks as they are in memory). --parents finds, from the same sound, which bus each part goes
+// into and through what fader and pan (core/stage/sound_tree.h), for that many seconds, and prints
+// for each bus what its children leave unexplained and for each part its bus, when it was found and
+// its gains there (the middle of all read; what its two sides bring to each of the bus's, added),
+// and how much of what the Stage hears it is (core/stage/shares.h): in how many of the seconds it
+// can be heard (above -40 dB of the mix), in how many of those that is sure, and its level then.
+// --beside does the same work as a Stage would, on a thread of its own that keeps to a share of a
+// core (core/stage/sound_watch.h), and prints how many answers came, how old they were, how much of
+// the mix was sure in them, how many parts were left out for want of time, and what it took. With
+// --light nobody looks for that many seconds first, and it prints what that took, how long the first
+// answer took to come after, and how much of the mix was sure in the first ones.
 //
 // Exit code: 0 when a link was read, 2 when there is none, 1 on a wrong call.
 
 #include "core/link/labels.h"
 #include "core/link/link.h"
+#include "core/link/os.h"
 #include "core/link/slot_io.h"
+#include "core/link/sound.h"
+#include "core/stage/bus_pairs.h"
+#include "core/stage/sound_tree.h"
+#include "core/stage/sound_watch.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cinttypes>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <map>
 #include <memory>
 #include <string>
 #include <thread>
@@ -214,11 +238,355 @@ const Seen* find (const std::vector<Seen>& all, uint32_t index, uint64_t generat
     return nullptr;
 }
 
+double middle (std::vector<double>& v)
+{
+    if (v.empty ())
+        return 0.0;
+    std::nth_element (v.begin (), v.begin () + static_cast<std::ptrdiff_t> (v.size () / 2), v.end ());
+    return v[v.size () / 2];
+}
+
+// --parents: the tree by the sound, worked out here as a thread of the Stage would
+int findParents (const Link& link, double seconds)
+{
+    struct One
+    {
+        SoundTree::Member member {};
+        uint32_t index = 0;
+        std::string name;
+        SoundReader reader;
+        std::vector<double> left, gain[2];
+        double found = -1.0;
+        std::vector<int> buses; // every bus it was ever put in
+        int heard = 0, sure = 0; // seconds
+        double power = 0.0, whole = 0.0; // where it is sure
+    };
+    std::vector<std::unique_ptr<One>> all;
+    double rate = 0.0;
+    for (uint32_t i = 0; i < kSlotCount; ++i)
+    {
+        const Slot& s = link.slot (i);
+        const uint32_t kind = s.kind.load (std::memory_order_acquire);
+        if (s.owner.load (std::memory_order_acquire) == 0 || kind == kSlotNone)
+            continue;
+        PartSettings set {};
+        if (kind == kSlotNode && readSettings (link, i, set) && (set.flags & kSetRole) && set.role == kRoleAfter)
+            continue; // the whole mix again, after the master
+        auto one = std::make_unique<One> ();
+        if (!one->reader.open (s.sound.load (std::memory_order_acquire)) || (rate > 0.0 && one->reader.sampleRate () != rate))
+            continue;
+        rate = one->reader.sampleRate ();
+        HostLabels host {};
+        readHostLabels (link, i, host);
+        one->name = host.name;
+        one->index = host.index;
+        one->member.number = static_cast<int> (i);
+        one->member.kind = kind == kSlotStage ? SoundTree::Kind::kMix : kind == kSlotFirst ? SoundTree::Kind::kBusFirst
+                         : kind == kSlotLast ? SoundTree::Kind::kBusLast : SoundTree::Kind::kPart;
+        one->member.pair = -1;
+        all.push_back (std::move (one));
+    }
+    // a bus's two ends carry the same channel's name and place
+    std::vector<SoundTree::Member> members;
+    for (const auto& a : all)
+    {
+        const SoundTree::Kind kind = a->member.kind;
+        if (kind != SoundTree::Kind::kPart)
+            for (const auto& b : all)
+                if (a->index == b->index && a->name == b->name && (kind == SoundTree::Kind::kBusFirst) == (b->member.kind == SoundTree::Kind::kBusLast) &&
+                    (kind == SoundTree::Kind::kBusFirst || b->member.kind == SoundTree::Kind::kBusFirst))
+                    a->member.pair = b->member.number;
+        members.push_back (a->member);
+    }
+    SoundTree tree;
+    if (!tree.prepare (rate))
+    {
+        std::fprintf (stderr, "no sound is kept\n");
+        return 2;
+    }
+    tree.setMembers (members);
+    std::vector<SoundBlock> blocks;
+    std::vector<float> sound;
+    uint64_t lost = 0;
+    double spent = 0.0, longest = 0.0, loud = 0.0, loudSure = 0.0;
+    std::vector<double> sums; // the parts together against the mix, where every part is sure
+    uint64_t told = 0;
+    const auto begin = std::chrono::steady_clock::now ();
+    const auto since = [] (std::chrono::steady_clock::time_point t) { return std::chrono::duration<double> (std::chrono::steady_clock::now () - t).count (); };
+    while (since (begin) < seconds)
+    {
+        std::this_thread::sleep_for (std::chrono::milliseconds (50));
+        const auto t = std::chrono::steady_clock::now ();
+        for (const auto& one : all)
+        {
+            const uint64_t missed = one->reader.take (blocks, sound);
+            lost += missed;
+            tree.add (one->member.number, missed, blocks, sound);
+        }
+        for (;;)
+        {
+            const auto w = std::chrono::steady_clock::now ();
+            if (!tree.work (soundNanos ()))
+                break;
+            longest = std::max (longest, since (w));
+            if (tree.counts ().shares != told)
+            {
+                told = tree.counts ().shares;
+                const auto total = [] (const std::vector<BandPower>& p) {
+                    double sum = 0.0;
+                    for (const BandPower& b : p)
+                        sum += b.sum ();
+                    return sum;
+                };
+                const double whole = total (tree.shares ().whole);
+                double sum = 0.0;
+                bool allSure = whole > 1e-6;
+                for (const auto& one : all)
+                    for (const Share& share : tree.shares ().parts)
+                    {
+                        const double its = total (share.power);
+                        if (share.number != one->member.number || its < 1e-6 || its < 1e-4 * whole)
+                            continue;
+                        ++one->heard;
+                        loud += its / whole;
+                        sum += its;
+                        allSure = allSure && share.sure ();
+                        if (share.sure ())
+                        {
+                            ++one->sure;
+                            loudSure += its / whole;
+                            one->power += its;
+                            one->whole += whole;
+                        }
+                    }
+                if (allSure)
+                    sums.push_back (sum / whole);
+            }
+            for (const auto& one : all)
+            {
+                const SoundTree::Bus bus = tree.bus (one->member.number);
+                if (bus.heard)
+                    one->left.push_back (bus.left);
+                const SoundTree::Into into = tree.into (one->member.number);
+                if (into.bus >= 0 && std::find (one->buses.begin (), one->buses.end (), into.bus) == one->buses.end ())
+                {
+                    one->buses.push_back (into.bus);
+                    one->found = since (begin);
+                }
+                for (int c = 0; c < 2 && into.read; ++c)
+                    if (const float g = into.fader.gain[c][0] + into.fader.gain[c][1]; g > 0.0f)
+                        one->gain[c].push_back (g);
+            }
+        }
+        spent += since (t);
+    }
+    const SoundTree::Counts& n = tree.counts ();
+    const auto nameOf = [&] (int number) {
+        for (const auto& one : all)
+            if (one->member.number == number)
+                return jsonText (one->name.c_str ());
+        return std::string ();
+    };
+    const auto decibels = [] (double power) { return 10.0 * std::log10 (power + 1e-30); };
+    std::printf ("{\"sampleRate\": %.0f, \"seconds\": %.1f, \"windows\": %" PRIu64 ", \"searches\": %" PRIu64 ", \"gaps\": %" PRIu64 ", \"delays\": %" PRIu64
+                 ", \"lost\": %" PRIu64 ", \"cpuPercent\": %.3f, \"longestMs\": %.2f, \"shares\": %" PRIu64 ", \"breaks\": %" PRIu64
+                 ", \"loudSurePercent\": %.1f, \"allSure\": %zu, \"sumDb\": %.2f,\n \"buses\": [",
+                 rate, seconds, n.windows, n.searches, n.gaps, n.delays, lost, 100.0 * spent / seconds, 1000.0 * longest, n.shares, n.breaks, loud > 0.0 ? 100.0 * loudSure / loud : 0.0,
+                 sums.size (), sums.empty () ? 0.0 : decibels (middle (sums)));
+    const char* comma = "";
+    for (const auto& one : all)
+        if (one->member.kind == SoundTree::Kind::kBusFirst || (one->member.kind == SoundTree::Kind::kMix && one->member.pair < 0))
+        {
+            std::vector<double> v = one->left;
+            const size_t good = static_cast<size_t> (std::count_if (v.begin (), v.end (), [] (double x) { return x < ParentBook::kAddsUp; }));
+            std::printf ("%s\n  {\"slot\": %d, \"name\": \"%s\", \"end\": %d, \"children\": %d, \"heard\": %zu, \"addsUp\": %zu, \"leftDb\": %.1f, \"leftAtEndDb\": %.1f, \"byBands\": %d, \"holds\": %d}", comma, one->member.number,
+                         jsonText (one->name.c_str ()).c_str (), one->member.pair, tree.bus (one->member.number).children, v.size (), good, v.empty () ? 0.0 : decibels (middle (v)), decibels (tree.chain (one->member.number).leftAtEnd), tree.chain (one->member.number).many ? 1 : 0, tree.chain (one->member.number).delay);
+            comma = ",";
+        }
+    std::printf ("\n ],\n \"parts\": [");
+    comma = "";
+    for (const auto& one : all)
+        if (one->member.kind == SoundTree::Kind::kPart || one->member.kind == SoundTree::Kind::kBusLast)
+        {
+            const SoundTree::Into into = tree.into (one->member.number);
+            std::printf ("%s\n  {\"slot\": %d, \"name\": \"%s\", \"kind\": \"%s\", \"bus\": %d, \"busName\": \"%s\", \"everIn\": %zu, \"foundAfter\": %.1f, \"late\": %d, \"read\": %zu, \"leftSide\": %.3f, \"rightSide\": %.3f, \"heard\": %d, \"sure\": %d, \"levelDb\": %.1f}",
+                         comma, one->member.number, jsonText (one->name.c_str ()).c_str (), one->member.kind == SoundTree::Kind::kPart ? "part" : "last", into.bus, nameOf (into.bus).c_str (),
+                         one->buses.size (), one->found, into.late, one->gain[0].size (), 2.0 * decibels (middle (one->gain[0])), 2.0 * decibels (middle (one->gain[1])), one->heard, one->sure, one->whole > 0.0 ? decibels (one->power / one->whole) : -99.0);
+            comma = ",";
+        }
+    std::printf ("\n ]}\n");
+    return 0;
+}
+
+// --beside: the same on a thread of its own, as a Stage would have it
+int watchBeside (Link& link, double seconds, double share, double light)
+{
+    // a bus's two ends carry the same channel's name and place
+    std::vector<BusEnd> firsts, lasts;
+    BusEnd stage;
+    for (uint32_t i = 0; i < kSlotCount; ++i)
+    {
+        const uint32_t kind = link.slot (i).kind.load (std::memory_order_acquire);
+        if (kind != kSlotStage && kind != kSlotFirst && kind != kSlotLast)
+            continue;
+        BusEnd end;
+        end.slot = static_cast<int> (i);
+        readHostLabels (link, i, end.host);
+        if (kind == kSlotStage)
+            stage = end;
+        else
+            (kind == kSlotFirst ? firsts : lasts).push_back (end);
+    }
+    SoundWatch watch (link, share);
+    watch.setPairs (pairBuses (firsts, lasts, &stage).lastOfFirst);
+    using Clock = std::chrono::steady_clock;
+    const double lightBefore = Os::processSeconds ();
+    if (light > 0.0)
+    {
+        watch.setWatched (false);
+        watch.start ();
+        std::this_thread::sleep_for (std::chrono::duration<double> (light));
+        std::printf ("{\"light\": %.1f, \"cpuPercent\": %.2f, \"answers\": %d}\n", light, 100.0 * (Os::processSeconds () - lightBefore) / light, watch.newest () ? 1 : 0);
+        watch.setWatched (true);
+    }
+    const auto opened = Clock::now ();
+    const double before = Os::processSeconds ();
+    if (light <= 0.0)
+        watch.start ();
+    uint64_t seen = 0, out = 0, parts = 0, overdue = 0;
+    double loud = 0.0, loudSure = 0.0, load = 0.0;
+    std::vector<double> age;
+    const auto until = std::chrono::steady_clock::now () + std::chrono::duration<double> (seconds);
+    while (std::chrono::steady_clock::now () < until)
+    {
+        std::this_thread::sleep_for (std::chrono::milliseconds (20));
+        const auto found = watch.newest ();
+        if (!found || found->serial == seen)
+            continue;
+        seen = found->serial;
+        age.push_back (static_cast<double> (soundNanos () - found->to) * 1e-9);
+        overdue += watch.heard () - found->to > SoundWatch::kTooOld;
+        const auto total = [] (const std::vector<BandPower>& p) {
+            double sum = 0.0;
+            for (const BandPower& b : p)
+                sum += b.sum ();
+            return sum;
+        };
+        const double whole = total (found->shares.whole);
+        out += found->shares.leftOut.size ();
+        parts += found->shares.parts.size () + found->shares.leftOut.size ();
+        load = std::max (load, found->load);
+        if (whole > 1e-6)
+            for (const Share& one : found->shares.parts)
+            {
+                const double its = total (one.power) / whole;
+                loud += its;
+                loudSure += watch.sure (*found, one) ? its : 0.0;
+            }
+        if (age.size () <= 5)
+            std::printf ("{\"answer\": %d, \"after\": %.2f, \"loudSurePercentSoFar\": %.1f}\n", static_cast<int> (age.size ()), std::chrono::duration<double> (Clock::now () - opened).count (), loud > 0.0 ? 100.0 * loudSure / loud : 0.0);
+    }
+    const double spent = Os::processSeconds () - before;
+    const auto t = std::chrono::steady_clock::now ();
+    watch.stop ();
+    const double stopping = std::chrono::duration<double> (std::chrono::steady_clock::now () - t).count ();
+    std::sort (age.begin (), age.end ());
+    std::printf ("{\"seconds\": %.1f, \"answers\": %" PRIu64 ", \"overdue\": %" PRIu64 ", \"ageMiddle\": %.2f, \"ageMost\": %.2f, \"parts\": %" PRIu64 ", \"leftOut\": %" PRIu64 ", \"rests\": %" PRIu64
+                 ", \"loudSurePercent\": %.1f, \"cpuPercent\": %.2f, \"loadMostPercent\": %.2f, \"stopMs\": %.1f}\n",
+                 seconds, seen, overdue, age.empty () ? 0.0 : age[age.size () / 2], age.empty () ? 0.0 : age.back (), parts, out, watch.rests (), loud > 0.0 ? 100.0 * loudSure / loud : 0.0, 100.0 * spent / seconds, 100.0 * load, 1000.0 * stopping);
+    return 0;
+}
+
+// --sound: every slot's sound, taken every 50 ms for a while
+int takeSound (const Link& link, double seconds, const std::string& folder)
+{
+    struct One
+    {
+        uint32_t slot = 0;
+        SoundReader reader;
+        std::FILE *sound = nullptr, *blocks = nullptr;
+        uint64_t took = 0, frames = 0, silent = 0, lost = 0, jumps = 0, fresh = 0, longest = 0;
+        int64_t expected = 0;
+        bool begun = false;
+    };
+    std::vector<std::unique_ptr<One>> all;
+    for (uint32_t i = 0; i < kSlotCount; ++i)
+    {
+        const Slot& s = link.slot (i);
+        if (s.owner.load (std::memory_order_acquire) == 0 || s.kind.load (std::memory_order_acquire) == kSlotNone)
+            continue;
+        auto one = std::make_unique<One> ();
+        one->slot = i;
+        if (!one->reader.open (s.sound.load (std::memory_order_acquire)))
+            continue;
+        if (!folder.empty ())
+        {
+            const std::string path = folder + "/" + std::to_string (i);
+            one->sound = std::fopen ((path + ".f32").c_str (), "wb");
+            one->blocks = std::fopen ((path + ".blocks").c_str (), "wb");
+            if (!one->sound || !one->blocks)
+            {
+                std::fprintf (stderr, "cannot write into %s\n", folder.c_str ());
+                return 1;
+            }
+        }
+        all.push_back (std::move (one));
+    }
+    std::vector<SoundBlock> blocks;
+    std::vector<float> sound;
+    const auto end = std::chrono::steady_clock::now () + std::chrono::duration<double> (seconds);
+    while (std::chrono::steady_clock::now () < end)
+    {
+        std::this_thread::sleep_for (std::chrono::milliseconds (50));
+        for (const auto& one : all)
+        {
+            const uint64_t lost = one->reader.take (blocks, sound);
+            one->lost += lost;
+            for (const SoundBlock& b : blocks)
+            {
+                if (b.flags & kSoundFresh)
+                    ++one->fresh;
+                else if (one->begun && (b.flags & kSoundPlaying) && b.position != one->expected)
+                    ++one->jumps;
+                one->expected = b.position + static_cast<int64_t> (b.frames);
+                one->begun = true;
+                one->longest = std::max<uint64_t> (one->longest, b.frames);
+                one->silent += (b.flags & kSoundSilent) ? b.frames : 0;
+            }
+            one->took += blocks.size ();
+            one->frames += sound.size () / 2;
+            if (one->sound)
+            {
+                std::fwrite (sound.data (), sizeof (float), sound.size (), one->sound);
+                std::fwrite (blocks.data (), sizeof (SoundBlock), blocks.size (), one->blocks);
+            }
+        }
+    }
+    std::printf ("[");
+    for (size_t i = 0; i < all.size (); ++i)
+    {
+        One& o = *all[i];
+        HostLabels host {};
+        readHostLabels (link, o.slot, host);
+        std::printf ("%s\n {\"slot\": %u, \"name\": \"%s\", \"sampleRate\": %.0f, \"held\": %.2f, \"blocks\": %" PRIu64 ", \"longest\": %" PRIu64
+                     ", \"frames\": %" PRIu64 ", \"silent\": %" PRIu64 ", \"lost\": %" PRIu64 ", \"jumps\": %" PRIu64 ", \"fresh\": %" PRIu64 "}",
+                     i ? "," : "", o.slot, jsonText (host.name).c_str (), o.reader.sampleRate (), o.reader.ringFrames () / o.reader.sampleRate (), o.took,
+                     o.longest, o.frames, o.silent, o.lost, o.jumps, o.fresh);
+        if (o.sound)
+            std::fclose (o.sound);
+        if (o.blocks)
+            std::fclose (o.blocks);
+    }
+    std::printf ("\n]\n");
+    return 0;
+}
+
 int usage ()
 {
     std::fprintf (stderr, "usage: link_dump (--find <program.exe> | --pid <process ID> | --name <link name>) [--json] [--watch <seconds>] "
                           "[--config <slot> <frame offset>] [--set <slot> <settings>] [--response fast|normal|slow] "
-                          "[--listening quiet|normal|loud] [--focus <slot>|none] [--hold-settings <slot>] [--out <file>] [--scene] [--viewer]\n");
+                          "[--listening quiet|normal|loud] [--focus <slot>|none] [--hold-settings <slot>] [--out <file>] [--scene] [--viewer] "
+                          "[--sound <seconds> [--sound-to <folder>]] [--parents <seconds>] [--beside <seconds> [--share <of a core>] [--light <seconds>]]\n");
     return 1;
 }
 
@@ -234,6 +602,9 @@ int main (int argc, char** argv)
     std::string setSpec;
     int response = -1, listening = -1;
     long long focus = -1; // the slot plus one, 0 for none
+    double soundSeconds = 0.0;
+    double parentsSeconds = 0.0, besideSeconds = 0.0, besideShare = WorkBudget::kShare, lightSeconds = 0.0;
+    std::string soundFolder;
     for (int i = 1; i < argc; ++i)
     {
         const std::string a = argv[i];
@@ -243,6 +614,18 @@ int main (int argc, char** argv)
             sceneWanted = true;
         else if (a == "--viewer")
             viewerWanted = true;
+        else if (a == "--sound" && i + 1 < argc)
+            soundSeconds = std::atof (argv[++i]);
+        else if (a == "--sound-to" && i + 1 < argc)
+            soundFolder = argv[++i];
+        else if (a == "--parents" && i + 1 < argc)
+            parentsSeconds = std::atof (argv[++i]);
+        else if (a == "--beside" && i + 1 < argc)
+            besideSeconds = std::atof (argv[++i]);
+        else if (a == "--share" && i + 1 < argc)
+            besideShare = std::atof (argv[++i]);
+        else if (a == "--light" && i + 1 < argc)
+            lightSeconds = std::atof (argv[++i]);
         else if (a == "--watch" && i + 1 < argc)
             watch = std::atof (argv[++i]);
         else if (a == "--name" && i + 1 < argc)
@@ -317,6 +700,13 @@ int main (int argc, char** argv)
         std::fprintf (stderr, "%s: %s\n", name.c_str (), error.c_str ());
         return 2;
     }
+
+    if (soundSeconds > 0.0)
+        return takeSound (*link, soundSeconds, soundFolder);
+    if (parentsSeconds > 0.0)
+        return findParents (*link, parentsSeconds);
+    if (besideSeconds > 0.0)
+        return watchBeside (*link, besideSeconds, besideShare, lightSeconds);
 
     if (configSlot >= 0)
     {
@@ -445,7 +835,15 @@ int main (int argc, char** argv)
         for (int c = 0, n = 0; c < kSceneCovers; ++c)
             if (m.coverSlot[c] != kSceneNoSlot)
                 std::printf ("%s[%u, %.6g, %u]", n++ ? ", " : "", m.coverSlot[c], static_cast<double> (m.coverShare[c]), (m.coverWith >> c) & 1u);
-        std::printf ("]},\n \"parts\": [");
+        const auto slotOr = [] (uint32_t slot) { return slot == kSceneNoSlot ? -1 : static_cast<int> (slot); };
+        std::printf ("]},\n \"way\": %u, \"late\": %.4g, \"buses\": [", scene->way, static_cast<double> (scene->late));
+        for (uint32_t i = 0; i < scene->buses; ++i)
+        {
+            const SceneBus& b = scene->bus[i];
+            std::printf ("%s\n {\"first\": %d, \"last\": %d, \"into\": %d, \"flags\": %u, \"leftAtStart\": %.4g, \"leftAtEnd\": %.4g, \"children\": %u}", i ? "," : "",
+                         slotOr (b.first), slotOr (b.last), slotOr (b.into), b.flags, static_cast<double> (b.leftAtStart), static_cast<double> (b.leftAtEnd), b.children);
+        }
+        std::printf ("],\n \"parts\": [");
         for (uint32_t i = 0; i < scene->parts; ++i)
         {
             const ScenePart& p = scene->part[i];
@@ -464,8 +862,8 @@ int main (int argc, char** argv)
             std::printf (", \"octave\": [");
             for (int o = 0; o < kSceneOctaves; ++o)
                 std::printf ("%s%.9g", o ? ", " : "", static_cast<double> (p.octave[o]));
-            std::printf ("], \"confidence\": %.6g, \"sharesWith\": %d, \"why\": %u, \"sureBands\": %u}", static_cast<double> (p.confidence),
-                         p.sharesWith == kSceneNoSlot ? -1 : static_cast<int> (p.sharesWith), p.why, p.sureBands);
+            std::printf ("], \"confidence\": %.6g, \"sharesWith\": %d, \"why\": %u, \"sureBands\": %u, \"bus\": %d, \"whyBus\": %d, \"doubt\": %.4g}", static_cast<double> (p.confidence),
+                         slotOr (p.sharesWith), p.why, p.sureBands, slotOr (p.bus), slotOr (p.whyBus), static_cast<double> (p.doubt));
         }
         std::printf ("\n]}\n");
         return 0;
@@ -496,7 +894,7 @@ int main (int argc, char** argv)
         const uint64_t dBeat = before ? v.heartbeat - before->heartbeat : 0;
         const uint64_t dHops = before ? v.hops - before->hops : 0;
         const uint64_t dFrames = before ? v.frames - before->frames : 0;
-        const char* kind = v.kind == kSlotStage ? "stage" : "node";
+        const char* kind = v.kind == kSlotStage ? "stage" : v.kind == kSlotFirst ? "first" : v.kind == kSlotLast ? "last" : "node";
         if (json)
         {
             std::printf ("%s\n {\"slot\": %u, \"kind\": \"%s\", \"pid\": %u, \"processAlive\": %s, \"id\": \"%s\", \"generation\": %" PRIu64

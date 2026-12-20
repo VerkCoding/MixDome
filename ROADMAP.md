@@ -32,22 +32,36 @@ The window only; the analysis and its figures stay as in 0.0.2.
 - Two more themes: Thuần Trắng (pure white) and Thuần Đen (pure black), with Light's and Dark's colours from the same book on a plain ground.
 - Tested in REAPER 7.86 on Windows 11.
 
-## Next: 0.0.3, fixes
+## Done: 0.0.3 (beta), sure where it matters
 
-What is drawn as sure must be right, so these come before phase.
+What is drawn as sure must be right, and as much of the mix as possible should be.
 
-- The values after the master's processing compared at the same moment of the song for every part, one that rests for a while included. A Node that becomes the After master Node starts with no shift of its own.
-- A part whose polarity is flipped after its Node lined up by the size of its reading, so that a bass is never shifted half a period away; its polarity kept for phase.
-- A part's role (such as After master) kept when its settings cannot be read for a moment.
-- A part's confidence read again as soon as it starts to sound, so that a part that doubles another is never drawn as sure on an old figure.
+- MixDome Bus First and MixDome Bus Last, at the start and the end of each bus with effects, and the Stage last on the master. From the sound alone the Stage finds which parts go into which bus, with their faders and pans, works out what each bus's effects do to each part from moment to moment, and draws a part as sure only when its level is known to within 1 dB through every bus on its way. On made mixes with known answers, 99.97 % of what was drawn as sure was right over 46 mixes of three songs and 100 % over 9 of a song not used before, with 80 to 95 % drawn as sure where the session was set up as advised. In REAPER, on a project with a known answer for every part and only gains on its buses, 93.5 % of the readings were drawn as sure after the first 15 seconds; on a real project of 52 parts with its own effects, 40 % of the parts' sounding seconds (74 % by loudness), held back mostly by parts 20 dB and more under the mix.
+- That work on two threads of the Stage, beside the audio and never in its way, with a share of a core it keeps to, and lighter while the window is closed or the host stopped.
+- Every plug-in rests on silence, with no Stage, and while the host renders.
+- With Nodes alone, each part judged on its own by how far off its level can be, instead of the mix as a whole: on 223 made mixes 27 % drawn as sure (8 % before) and 97.9 % right in the worst (39 % before); plain sums of 28 to 64 tracks 99 % within 1 dB (31 to 53 % before).
+- The values after the master's processing compared at the same moment for every part; a part flipped after its Node lined up by the size of its reading; a part's role kept when its settings cannot be read for a moment; a part's confidence read again as soon as it starts to sound.
+- MixDome FX Return, last on each effect return: a Node marked as a return from the start. A bypassed Bus First, Bus Last or Node counts as missing, and the parts are sure again within seconds of turning it on.
+- The window redrawn around the buses: the parts and buses as a tree on the left with Follow and Solo on each row, the details and the key on the right, each panel hidden on its own; one sign per part for why it is faint or what it is; colour by, labels, show, Hold, Snapshot and Compare; the height on the ear's ERB scale with ear level at 2 kHz and the band from 1 to 3.5 kHz; a part drawn as sure only after 2 seconds of being sure.
+- The user guide rewritten, and a technical document of how MixDome works and how it is tested.
+- Tested in REAPER 7.86 on Windows 11.
+
+## Next: what 0.0.3 left open
+
+- Roles found by themselves (Auto): a bus by the sound it shares with its members, and the Node after the master's processing used without asking when that is clear.
+- The tap's offset set to 0 when a Node becomes the After master Node.
 - The detector of processing after the Nodes tested on bus compressors: one led by a loud part, and while parts enter every few seconds.
-- The faint start: on one song in REAPER every part stayed faint for about 40 seconds of playing after playback began, and turned faint again when a loop jumped back to its start, with no dynamics left on the buses. The cause found, and the wait shortened if nothing after the Nodes calls for it.
+- The faint start and the loop jump seen in REAPER with Nodes alone: the cause found.
 - The link: two Nodes that claim a free place at the same moment never share it; a process that stops halfway through writing a part's settings never blocks the others; the analysis stops at once when the Stage is removed.
 - The page reloaded by itself when its WebView2 process fails or the page itself fails.
 - More than 256 parts measured, then bounded or written down; after refused memory, the next tries spaced out.
 - Nodes on a free timeline left out of the estimate, so that no frame of the mix waits for them.
 - Hearing's turns shared among the parts that sound.
-- Bus compressors measured (gentle, heavy, parallel), to decide whether a Node last on a bus as its tap comes before phase.
+- The work on the buses within its budget in the worst case (about 9 % of a core at 64 parts against 5 %, and 20 % at 128 against 12 %).
+- Bus First, Bus Last and FX Return tried in Cubase and Fender Studio Pro, and in a host that names no channel.
+- The window told which plug-in a part is, so that an FX Return is named as one in its details and the role buttons offer what fits it (now *Part* gives the choice back as for a Node).
+- The pictures in the user guide retaken with FX Returns on the returns.
+- A tape whose wow and flutter swing the sound faster and deeper than can be followed (Abbey Road J37 with its wow and flutter turned far up: about half a millisecond, 19 times a second) named as moving the sound in time. Its parts are drawn faint with the general reason now; by their powers alone it looks like a chorus.
 
 ## After them: phase, then tone
 
@@ -56,7 +70,7 @@ What is drawn as sure must be right, so these come before phase.
 
 ## Then: 0.1
 
-- Faster to be sure again after the Stage is moved back before processing it had been placed after (about 40 seconds of playing now).
+- Faster to be sure again after the Stage is moved back before processing it had been placed after (up to about 15 seconds of playing now, with Nodes alone).
 - The notice for a reverb or delay return without a Node named as sound from no Node: the Stage now often calls it processing after the Nodes (the parts are drawn faint either way, and the notice says a return without a Node can look the same).
 - Two parts of nearly the same sound that begin together (two piano parts in an intro) fitted faster: from a cold start the estimate takes about 20 seconds now.
 - A sturdier window: WebView2's loader linked into the plug-in instead of loaded from memory.
@@ -72,7 +86,6 @@ What is drawn as sure must be right, so these come before phase.
 - More plug-in formats, each planned like a step of its own: CLAP first (REAPER, Bitwig, Studio Pro), then macOS with AUv2 (Logic), then AAX (Pro Tools), which also needs Avid's SDK licence confirmed and PACE signing.
 - The window stays on WebView2. Drawing it natively would cost several weeks and move the risk of a crash into the DAW's own process; it is reconsidered only if the WebView2 route causes real problems.
 - An optional Exact layer for REAPER, which would read REAPER's routing through its API. It would never change what MixDome does in other hosts.
-- A Node last on a bus as the tap for its parts, as the master's tap is for the mix, so that a bus compressor after its tracks' Nodes is followed.
 - A detector of gain moves alone, to fade fewer parts where sound from no Node follows the music.
 - A measure of how near or far a part sounds, kept apart from its level.
 - Hearing for size and faintness too: a part's loudness instead of its level.

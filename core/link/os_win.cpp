@@ -148,6 +148,11 @@ bool lowerThisThread () noexcept
     return SetThreadPriority (GetCurrentThread (), THREAD_PRIORITY_BELOW_NORMAL) != 0;
 }
 
+bool raiseThread (void* thread) noexcept
+{
+    return SetThreadPriority (static_cast<HANDLE> (thread), THREAD_PRIORITY_NORMAL) != 0;
+}
+
 uint32_t dawProcessId () noexcept
 {
     uint32_t pid = GetCurrentProcessId ();
@@ -171,6 +176,15 @@ uint32_t dawProcessId () noexcept
     {
     }
     return pid;
+}
+
+double processSeconds () noexcept
+{
+    FILETIME created {}, exited {}, kernel {}, user {};
+    if (!GetProcessTimes (GetCurrentProcess (), &created, &exited, &kernel, &user))
+        return 0.0;
+    const auto of = [] (const FILETIME& t) { return 1e-7 * static_cast<double> ((static_cast<uint64_t> (t.dwHighDateTime) << 32) | t.dwLowDateTime); };
+    return of (kernel) + of (user);
 }
 
 uint64_t processStart (uint32_t pid) noexcept

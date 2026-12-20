@@ -198,6 +198,40 @@ void foldAvx2 (float* re, float* im, int count, const float* dre, const float* d
         foldPlain (re + k, im + k, count - k, dre, dim, idx + k, neg + k, ln, s);
 }
 
+// four complex values at a time: x by the real part, and x with its parts changed over by the
+// imaginary one (its sign turned for the real parts)
+void lessAvx2 (float* a, float* b, const float* x, int len, const float* p, const float* q) noexcept
+{
+    const __m256 pr = _mm256_set1_ps (p[0]), qr = _mm256_set1_ps (q[0]);
+    const __m256 pi = _mm256_setr_ps (-p[1], p[1], -p[1], p[1], -p[1], p[1], -p[1], p[1]);
+    const __m256 qi = _mm256_setr_ps (-q[1], q[1], -q[1], q[1], -q[1], q[1], -q[1], q[1]);
+    for (int k = 0; k < len; k += 8)
+    {
+        const __m256 v = _mm256_loadu_ps (x + k), w = _mm256_permute_ps (v, _MM_SHUFFLE (2, 3, 0, 1));
+        _mm256_storeu_ps (a + k, _mm256_fnmadd_ps (pi, w, _mm256_fnmadd_ps (pr, v, _mm256_loadu_ps (a + k))));
+        _mm256_storeu_ps (b + k, _mm256_fnmadd_ps (qi, w, _mm256_fnmadd_ps (qr, v, _mm256_loadu_ps (b + k))));
+    }
+    _mm256_zeroupper ();
+}
+
+void leftAvx2 (const float* a, const float* b, int len, double* out) noexcept
+{
+    __m256 aa = _mm256_setzero_ps (), bb = aa, ab = aa;
+    for (int k = 0; k < len; k += 8)
+    {
+        const __m256 x = _mm256_loadu_ps (a + k), y = _mm256_loadu_ps (b + k);
+        aa = _mm256_fmadd_ps (x, x, aa);
+        bb = _mm256_fmadd_ps (y, y, bb);
+        ab = _mm256_fmadd_ps (x, y, ab);
+    }
+    const __m128 s = sum8x4 (aa, bb, ab, ab);
+    _mm256_zeroupper ();
+    float v[4];
+    _mm_storeu_ps (v, s);
+    for (int k = 0; k < 3; ++k)
+        out[k] = v[k];
+}
+
 } // namespace Gram
 } // namespace MixDome
 

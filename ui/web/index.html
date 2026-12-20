@@ -40,10 +40,11 @@
     --ok: #8ac6ac; --warn: #fdae0c; --bad: #ff8476; /* 青磁色, 山吹色, 珊瑚珠色 */
     --key-a: #8eabd7; --key-b: #b9ca31; --key-c: #ad7bcf; /* the palette's first, fifth and seventh (stage.js) */
     --shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
-    --side-w: 340px; --side-now: 0px;
-    --head-h: 46px; --line-h: 30px; --top: calc(var(--head-h) + var(--line-h));
+    --side-w: 320px; --side-now: var(--side-w); --left-w: 270px; --left-now: var(--left-w); --rail-w: 30px;
+    --head-h: 46px; --line-h: 30px; --top: calc(var(--head-h) + var(--line-h)); --phead-h: 30px;
     --edit-h: 82px;
-    --detail-h: clamp(226px, calc((100vh - var(--head-h) - var(--edit-h)) * 0.6), 430px);
+    --detail-h: clamp(226px, calc((100vh - var(--head-h) - var(--phead-h) - var(--edit-h)) * 0.62), 430px);
+    --k-setup: #f5a524; --k-effect: #b892f0; --k-settle: #a29f92; --k-overlap: #72b4f2; --k-role: #d8d2bd; --k-ink: #15140a;
     --font: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
   }
   :root[data-theme="light"] {
@@ -57,6 +58,7 @@
     --ok: #067046; --warn: #94590f; --bad: #b8171b; /* 草色, 銀煤竹, 紅, each darker */
     --key-a: #5376d1; --key-b: #7f8312; --key-c: #9a5fc7;
     --shadow: 0 6px 18px rgba(60, 50, 20, 0.16);
+    --k-setup: #a85f00; --k-effect: #7a4cc0; --k-settle: #6c6a5e; --k-overlap: #2a6db3; --k-role: #5b5740; --k-ink: #fffcf3;
   }
   :root[data-theme="black"] {
     color-scheme: dark;
@@ -81,12 +83,13 @@
     --ok: #067046; --warn: #94590f; --bad: #b8171b;
     --key-a: #5376d1; --key-b: #7f8312; --key-c: #9a5fc7;
     --shadow: 0 6px 18px rgba(0, 0, 0, 0.12);
+    --k-setup: #a85f00; --k-effect: #7a4cc0; --k-settle: #66665f; --k-overlap: #2a6db3; --k-role: #55554f; --k-ink: #ffffff;
   }
   * { box-sizing: border-box; }
   html, body { margin: 0; height: 100%; overflow: hidden; color: var(--ink); font-family: var(--font); font-size: 13px;
                font-variant-numeric: tabular-nums; }
   body { background: radial-gradient(120% 80% at 38% 0%, var(--bg-hi), var(--bg) 62%) var(--bg); }
-  body.withlist { --side-now: var(--side-w); }
+  body.noL { --left-now: var(--rail-w); } body.noR { --side-now: var(--rail-w); }
   ::-webkit-scrollbar { width: 10px; height: 10px; }
   ::-webkit-scrollbar-thumb { background: var(--rule-2); border-radius: 5px; border: 2px solid transparent; background-clip: padding-box; }
   ::-webkit-scrollbar-track { background: transparent; }
@@ -94,22 +97,25 @@
   /* text that may not fit its place: cut, never pushing anything else */
   .tx { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-  #stage { position: fixed; left: 0; top: 0; width: calc(100% - var(--side-now)); height: 100%; display: block; touch-action: none; }
-  #labels { position: fixed; left: 0; top: 0; bottom: 0; width: calc(100% - var(--side-now)); pointer-events: none; z-index: 2; overflow: hidden; }
+  /* The window's areas, each in its own place: the bar at the top; the panel of parts and buses on
+     the left and the details on the right, each hidden on its own to a rail at its edge; the stage
+     between them, with the line under the bar over it. */
+  #stage { position: fixed; left: var(--left-now); top: 0; width: calc(100% - var(--left-now) - var(--side-now)); height: 100%; display: block; touch-action: none; }
+  #labels { position: fixed; left: var(--left-now); top: 0; bottom: 0; width: calc(100% - var(--left-now) - var(--side-now)); pointer-events: none; z-index: 2; overflow: hidden; }
 
   /* The bar at the top. Every item has its own place, whose width depends on the window's width
      alone: the status, the point and the figure share what the switches and buttons leave, up to
      a width each, and a text that does not fit its place takes its short form (stage.js) or is
      cut, the whole in its tooltip. Narrower than 760 px the three go to a second row. */
   header { position: fixed; top: 0; left: 0; right: 0; z-index: 5; height: var(--head-h); display: grid;
-           grid-template-columns: auto minmax(0, 810px) minmax(0, 1fr) auto auto auto auto auto;
-           grid-template-areas: "brand chips gap height view set list about";
+           grid-template-columns: auto minmax(0, 810px) minmax(0, 1fr) auto auto auto auto auto auto;
+           grid-template-areas: "brand chips gap height view set parts list about";
            align-items: center; column-gap: 10px; padding: 0 12px; background: var(--panel); border-bottom: 1px solid var(--rule); backdrop-filter: blur(10px); }
   .brand { grid-area: brand; display: inline-flex; align-items: center; gap: 7px; }
   .brand svg { width: 22px; height: 22px; stroke: var(--accent); fill: none; stroke-width: 1.6; stroke-linecap: round; }
   .brand b { font-size: 15px; font-weight: 650; letter-spacing: 0.01em; }
   #chips { grid-area: chips; min-width: 0; display: grid; grid-template-columns: minmax(0, 250px) minmax(0, 290px) minmax(0, 250px); column-gap: 10px; align-items: center; }
-  #hgroup { grid-area: height; } #vgroup { grid-area: view; } #setbtn { grid-area: set; } #listbtn { grid-area: list; } #aboutbtn { grid-area: about; }
+  #hgroup { grid-area: height; } #vgroup { grid-area: view; } #setbtn { grid-area: set; } #partsbtn { grid-area: parts; } #listbtn { grid-area: list; } #aboutbtn { grid-area: about; }
   .pill, .chip { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: 12px; font-weight: 600; padding: 2px 9px; border-radius: 999px;
                  color: var(--c); background: color-mix(in srgb, var(--c) 14%, transparent); border: 1px solid color-mix(in srgb, var(--c) 35%, transparent); }
   .pill::before { content: ""; flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--c); }
@@ -131,12 +137,13 @@
   .seg button:disabled[aria-pressed="true"] { background: var(--raise-hi); color: var(--ink-2); }
   .tool { display: inline-flex; align-items: center; gap: 6px; }
   .tool svg { width: 15px; height: 15px; stroke: currentColor; fill: none; stroke-width: 1.5; }
+  #moretext { white-space: pre-line; }
   .tool[aria-pressed="true"], .tool[aria-expanded="true"] { border-color: var(--accent); color: var(--second); }
 
   /* The line under the bar, over the stage, always there: the notice in its colour, its first
      sentence, with More for the whole; with no notice, what the host is doing when that matters,
      else the mix's own numbers. */
-  #line { position: fixed; z-index: 4; top: var(--head-h); left: 0; width: calc(100% - var(--side-now)); height: var(--line-h);
+  #line { position: fixed; z-index: 4; top: var(--head-h); left: var(--left-now); width: calc(100% - var(--left-now) - var(--side-now)); height: var(--line-h);
           display: flex; align-items: center; gap: 8px; padding: 0 8px 0 12px; font-size: 12px; color: var(--ink-2);
           background: var(--panel); border-bottom: 1px solid var(--rule); backdrop-filter: blur(10px); }
   #line .tx { flex: 1 1 0; }
@@ -145,7 +152,7 @@
   #line button { flex: none; padding: 0 8px; line-height: 20px; visibility: hidden; }
   #line.on { color: var(--ink); }
   #line.on .badge, #line.on button { visibility: visible; }
-  #more { position: fixed; z-index: 4; top: calc(var(--top) + 8px); left: 12px; width: min(560px, calc(100% - var(--side-now) - 24px));
+  #more { position: fixed; z-index: 4; top: calc(var(--top) + 8px); left: calc(var(--left-now) + 12px); width: min(560px, calc(100% - var(--left-now) - var(--side-now) - 24px));
           padding: 10px 12px; font-size: 12px; line-height: 1.5; border-color: color-mix(in srgb, var(--warn) 55%, var(--rule)); }
 
   #settings { position: fixed; z-index: 6; right: 12px; top: calc(var(--head-h) + 8px); width: 370px; padding: 12px 14px 6px; background: var(--panel-solid); }
@@ -171,20 +178,38 @@
   .lbl.sel { background: color-mix(in srgb, var(--bg) 88%, transparent); border-color: var(--accent); text-shadow: none; }
   .lbl.guide { border: none; color: var(--ink-3); font-size: 11px; padding: 0 2px; }
   .lbl.guide.ear { color: var(--second); }
-  .mk { font-size: 10px; line-height: 13px; color: var(--ink-2); padding: 0 4px; border-radius: 3px; border: 1px solid var(--rule-2);
-        background: color-mix(in srgb, var(--bg) 75%, transparent); text-shadow: none; }
+  /* a sign: why a part is drawn faint, or what it is (the key explains each); above the label's
+     dot, or alone over the shape when its name is not shown */
+  .lbl i { position: relative; }
+  .sg { display: inline-block; min-width: 13px; height: 13px; padding: 0 2px; border-radius: 7px; font: 700 10px/13px var(--font);
+        text-align: center; color: var(--k-ink); text-shadow: none; font-style: normal; }
+  .lbl i .sg { position: absolute; left: 50%; bottom: 6px; transform: translateX(-50%); }
+  .lbl.sign { padding: 0; }
+  .sg.setup { background: var(--k-setup); } .sg.effect { background: var(--k-effect); } .sg.settle { background: var(--k-settle); }
+  .sg.overlap { background: var(--k-overlap); } .sg.role { background: var(--k-role); }
+  /* the height's scale at the stage's left edge, read at the speakers' distance */
+  #ruler { position: absolute; left: 0; top: 0; bottom: 0; width: 64px; pointer-events: none; }
+  #ruler .rt { position: absolute; left: 0; display: flex; align-items: center; gap: 4px; font-size: 10.5px; line-height: 12px; color: var(--ink-3);
+               text-shadow: 0 0 2px var(--bg), 0 0 4px var(--bg); transform: translateY(-6px); white-space: nowrap; }
+  #ruler .rt::before { content: ""; width: 7px; height: 1px; background: var(--grid); }
+  #ruler .rt.ear { color: var(--accent); } #ruler .rt.ear::before { width: 12px; background: var(--accent); }
+  #ruler .rband { position: absolute; left: 0; width: 3px; background: color-mix(in srgb, var(--accent) 45%, transparent); border-radius: 2px; }
+  #heldtag { position: fixed; z-index: 3; right: calc(var(--side-now) + 12px); bottom: 12px; padding: 3px 10px; font-size: 12px; font-weight: 600; color: var(--accent);
+             border-color: color-mix(in srgb, var(--accent) 50%, var(--rule)); }
 
   /* boxes over the stage */
   .card { background: var(--panel); border: 1px solid var(--rule); border-radius: 10px; box-shadow: var(--shadow); backdrop-filter: blur(8px); }
-  #key { position: fixed; z-index: 3; right: calc(var(--side-now) + 12px); bottom: 12px; padding: 7px 12px; font-size: 12px; max-width: 270px; }
+  #key { flex: 1 1 0; min-height: 0; overflow-y: auto; padding: 8px 14px 10px; font-size: 12px; }
   #key summary { cursor: pointer; color: var(--ink-2); list-style: none; user-select: none; }
   #key summary::before { content: "▸ "; color: var(--ink-3); }
   #key[open] summary::before { content: "▾ "; }
   #key ul { list-style: none; margin: 6px 0 2px; padding: 0; display: grid; gap: 5px; }
   #key li { display: grid; grid-template-columns: 26px 1fr; gap: 8px; align-items: center; color: var(--ink-2); line-height: 1.35; }
   #key svg { width: 26px; height: 16px; }
-  #cost { position: fixed; z-index: 3; left: 12px; top: calc(var(--top) + 8px); padding: 4px 9px; font-size: 11px; color: var(--ink-3); }
-  #about { position: fixed; z-index: 6; right: calc(var(--side-now) + 12px); top: calc(var(--head-h) + 10px); width: min(470px, calc(100% - var(--side-now) - 24px));
+  #key li .sg { justify-self: center; }
+  #key li.kh { display: block; margin: 6px 0 0; font-size: 11px; font-weight: 600; color: var(--ink-3); }
+  #cost { position: fixed; z-index: 3; left: calc(var(--left-now) + 70px); top: calc(var(--top) + 8px); padding: 4px 9px; font-size: 11px; color: var(--ink-3); }
+  #about { position: fixed; z-index: 6; right: calc(var(--side-now) + 12px); top: calc(var(--head-h) + 10px); width: min(470px, calc(100% - var(--left-now) - var(--side-now) - 24px));
            max-height: calc(100% - var(--head-h) - 22px); overflow-y: auto; padding: 14px 18px 12px; background: var(--panel-solid); line-height: 1.5; }
   #about h2 { font-size: 15px; margin: 0 0 8px; }
   #about p { margin: 8px 0; color: var(--ink-2); }
@@ -193,11 +218,38 @@
   #about b { color: var(--ink); font-weight: 600; }
   #about .fine { font-size: 11px; color: var(--ink-3); }
 
-  /* The panel on the right, three areas of fixed height from the top: the selected part's editor,
-     the numbers of the part under the mouse or selected, and the list. Nothing in one area
-     changes the size or place of another, and the editor's buttons never move. */
+  /* The two panels. Each has a head with its name and the button that hides it, on its inner side;
+     hidden, it leaves a rail at its edge that names it and opens it again. Nothing opens or closes by
+     itself. The panel on the right: the selected part's editor, the numbers of the part under the
+     mouse or selected (the mix's while none is), and the key, each in an area of fixed height from
+     the top, so that nothing in one area changes the size or place of another. */
+  .phead { flex: none; height: var(--phead-h); display: flex; align-items: center; gap: 8px; padding: 0 10px 0 12px; border-bottom: 1px solid var(--rule);
+           font-size: 11px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--ink-3); }
+  .phead span { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #side .phead { flex-direction: row-reverse; padding: 0 12px 0 10px; text-align: right; }
+  .hidebtn { flex: none; width: 22px; height: 20px; padding: 0; line-height: 16px; font-size: 13px; color: var(--ink-2); }
+  .rail { display: none; position: fixed; z-index: 3; top: var(--head-h); bottom: 0; width: var(--rail-w); padding: 10px 0 0; border: 0; border-radius: 0;
+          background: var(--panel-solid); color: var(--ink-2); font-size: 11.5px; writing-mode: vertical-rl; text-orientation: mixed; text-align: start; }
+  .rail:hover { background: var(--raise); color: var(--ink); }
+  .rail .chev { writing-mode: horizontal-tb; display: block; margin: 0 auto 10px; font-size: 13px; }
+  .rail.left { left: 0; border-right: 1px solid var(--rule); } .rail.right { right: 0; border-left: 1px solid var(--rule); }
+  .rail .rdot { display: none; writing-mode: horizontal-tb; width: 8px; height: 8px; margin: 10px auto 0; border-radius: 50%; background: var(--accent); }
+  .rail.right.dot .rdot { display: block; }
+  body.noL #parts, body.noR #side { display: none; }
+  body.noL #railL, body.noR #railR { display: block; }
   #side { position: fixed; z-index: 3; top: var(--head-h); right: 0; bottom: 0; width: var(--side-w); display: flex; flex-direction: column;
           background: var(--panel-solid); border-left: 1px solid var(--rule); }
+  #parts { position: fixed; z-index: 3; top: var(--head-h); left: 0; bottom: 0; width: var(--left-w); display: flex; flex-direction: column;
+           background: var(--panel-solid); border-right: 1px solid var(--rule); }
+  #setup { flex: none; margin: 8px 10px 4px; padding: 5px 8px; border-radius: 7px; background: var(--raise); font-size: 11.5px; line-height: 1.4; color: var(--ink-2); }
+  #setup b { color: var(--ok); font-weight: 600; } #setup b.warn { color: var(--warn); }
+  #view { flex: none; display: grid; gap: 6px; padding: 8px 10px 10px; border-top: 1px solid var(--rule); font-size: 12px; }
+  #view .vrow { display: grid; grid-template-columns: 44px minmax(0, 1fr); align-items: center; gap: 6px; color: var(--ink-2); }
+  #view .seg { justify-self: start; max-width: 100%; flex-wrap: wrap; }
+  #view .seg button { padding: 2px 5px; font-size: 11px; }
+  #view .vbtns { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 5px; margin-top: 2px; }
+  #view .vbtns button { padding: 3px 4px; font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #view .vbtns button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
   #edit { position: relative; flex: none; height: var(--edit-h); display: grid; align-content: center; gap: 6px; padding: 0 14px; border-bottom: 1px solid var(--rule); }
   #edit .row { display: flex; gap: 6px; align-items: center; min-width: 0; }
   #ename { flex: 1 1 0; min-width: 0; font: inherit; font-size: 13px; color: var(--ink); background: var(--bg); border: 1px solid var(--rule-2); border-radius: 6px; padding: 3px 8px; }
@@ -211,6 +263,7 @@
   #swatches button.track { grid-column: span 3; width: auto; border-radius: 12px; font-size: 11px; color: var(--ink); background: transparent; border: 2px solid var(--sw); }
   #swatches button.on { border-color: var(--ink); }
   #detail { flex: none; height: var(--detail-h); display: flex; flex-direction: column; gap: 8px; padding: 9px 14px 8px; border-bottom: 1px solid var(--rule); }
+  #detail.mix .dhead .nm { color: var(--ink-2); }
   .dhead { flex: none; height: 22px; display: flex; align-items: center; gap: 8px; min-width: 0; }
   .dhead .nm { flex: 1 1 0; font-size: 15px; font-weight: 600; }
   .dhead .role, .dhead .dstate { flex: none; font-size: 11px; color: var(--ink-2); border: 1px solid var(--rule-2); border-radius: 999px; padding: 0 7px; }
@@ -247,13 +300,14 @@
           background: color-mix(in srgb, var(--warn) 10%, transparent); border: 1px solid color-mix(in srgb, var(--warn) 40%, transparent); }
   #dbus .row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 7px; }
 
-  /* the list: its own bar (the order), then the table, its columns of fixed width */
+  /* the list of parts and buses: its own bar (the order), then the table, its columns of fixed
+     width: follow and solo, the name (in the tree, set in by its depth), the sign, the level */
   #list { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; font-size: 12px; }
   #listbar { flex: none; display: flex; align-items: center; gap: 8px; padding: 5px 10px; border-bottom: 1px solid var(--rule); color: var(--ink-3); font-size: 11px; }
   #listbar .seg button { padding: 1px 9px; font-size: 11px; }
   #listscroll { flex: 1 1 0; min-height: 0; overflow: auto; scrollbar-gutter: stable; }
   #list table { width: 100%; border-collapse: collapse; table-layout: fixed; }
-  #list col.c-n { width: 30px; } #list col.c-lr { width: 56px; } #list col.c-lv { width: 52px; } #list col.c-ce { width: 64px; } #list col.c-wi { width: 50px; }
+  #list col.c-ctl { width: 40px; } #list col.c-sg { width: 20px; } #list col.c-lv { width: 50px; }
   #list th { position: sticky; top: 0; z-index: 2; background: var(--panel-solid); color: var(--ink-3); font-weight: 500; font-size: 11px; text-align: right;
              padding: 7px 6px 5px; border-bottom: 1px solid var(--rule); cursor: help; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   #list td { text-align: right; padding: 4px 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; border-bottom: 1px solid color-mix(in srgb, var(--rule) 60%, transparent); }
@@ -270,6 +324,13 @@
   #list tr.sel td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
   #list tr.mix td { color: var(--ink-2); font-style: italic; }
   #list tr.dim td { color: var(--ink-3); }
+  /* a bus: the button that draws it as one shape or as its parts, and, with no numbers of its own,
+     how many go into it or what is missing at it */
+  #list button.fold { width: 22px; height: 16px; line-height: 14px; padding: 0; margin: -2px -4px; border: 0; background: none; color: var(--ink-2); font-size: 18px; vertical-align: middle; }
+  #list button.fold:hover, #list button.fold:focus-visible { color: var(--accent); }
+  #list button.fold:disabled { visibility: hidden; }
+  #list tr.bus td.st { color: var(--ink-3); }
+  #list tr.bus.bad td.st { color: var(--warn); }
   #list tr.uns td { color: var(--ink-2); }
   #list tr.uns td.nm span:last-child { font-style: italic; }
   #list tr.dim td.lv { background-image: none; }
@@ -280,16 +341,18 @@
   #list input.rename { font: inherit; font-size: 12px; color: var(--ink); background: var(--bg); border: 1px solid var(--rule-2); border-radius: 6px;
                        width: 140px; padding: 0 4px; position: relative; z-index: 1; }
   #list td.nm.editing { overflow: visible; text-overflow: clip; }
-
-  /* Without the list: the editor and the numbers in one card of fixed size at the bottom left,
-     shown while a part is selected or under the mouse */
-  body:not(.withlist) #side { top: auto; left: 12px; right: auto; bottom: 12px; width: min(340px, calc(100% - 24px));
-                              height: min(calc(var(--edit-h) + var(--detail-h)), calc(100% - var(--top) - 24px));
-                              background: var(--panel); border: 1px solid var(--rule); border-radius: 10px; box-shadow: var(--shadow); overflow: hidden; }
-  body:not(.withlist) #detail { flex: 1 1 0; height: auto; border-bottom: none; }
-  body:not(.withlist) #list { display: none; }
-  body:not(.withlist) #side.empty { display: none; }
-  body:not(.withlist) #key { right: 12px; }
+  #list td.ctl { padding: 2px 0 2px 6px; text-align: left; overflow: visible; }
+  #list td.ctl button { width: 18px; height: 18px; padding: 0; margin-right: 1px; border: 0; background: none; color: var(--ink-3); vertical-align: middle; line-height: 0; }
+  #list td.ctl button svg { width: 14px; height: 14px; stroke: currentColor; fill: none; stroke-width: 1.4; }
+  #list td.ctl button:hover, #list td.ctl button:focus-visible { color: var(--ink); }
+  #list td.ctl button.off { opacity: 0.4; }
+  #list td.ctl button.solo[aria-pressed="true"] { color: var(--accent); }
+  #list td.ctl button.solo[aria-pressed="true"] svg circle:last-child { fill: currentColor; }
+  #list td.sg { padding: 0 2px; text-align: center; overflow: visible; }
+  #list tr.bus td.nm span:last-child { font-weight: 600; }
+  #list tr.bus.bad td.nm span:last-child { color: var(--warn); }
+  #list tr.hid td.nm, #list tr.hid td.lv, #list tr.hid td.sg { opacity: 0.45; }
+  #list td.lv:empty { background-image: none; }
 
   /* narrower than the whole bar: Settings, List and About keep their icons, their words in their
      tooltips; narrower still, the logo without its name, and the status, the point and the figure
@@ -299,14 +362,16 @@
     #side { overflow-y: auto; }
     #detail { flex: none; height: auto; }
     #dnotes { flex: none; overflow: visible; }
-    body.withlist #list { flex: none; height: 240px; }
+    #parts { overflow-y: auto; }
+    #list { flex: none; height: 240px; }
+    #key { flex: none; overflow: visible; }
   }
   @media (max-width: 1280px) { .tool { font-size: 0; gap: 0; padding: 4px 8px; } }
-  @media (max-width: 1080px) { .brand b { display: none; } }
+  @media (max-width: 1080px) { .brand b { display: none; } :root { --left-w: 240px; --side-w: 290px; } }
   @media (max-width: 759px) {
-    :root { --side-w: min(300px, 58vw); --head-h: 74px; }
-    header { grid-template-columns: minmax(0, 1fr) auto auto auto auto auto; row-gap: 6px; padding: 6px 10px;
-             grid-template-areas: "brand height view set list about" "chips chips chips chips chips chips"; }
+    :root { --side-w: min(290px, 50vw); --left-w: min(240px, 45vw); --head-h: 74px; }
+    header { grid-template-columns: minmax(0, 1fr) auto auto auto auto auto auto; row-gap: 6px; padding: 6px 10px;
+             grid-template-areas: "brand height view set parts list about" "chips chips chips chips chips chips chips"; }
     #chips { grid-template-columns: repeat(3, minmax(0, 1fr)); column-gap: 6px; }
     .seg button { padding: 3px 7px; }
   }
@@ -336,8 +401,10 @@
   </span>
   <button id="setbtn" class="tool" aria-expanded="false" data-tt="settings_tip" title="Settings: Response, Listening, Hide under, Theme and Language">
     <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4.5h12M2 11.5h12"/><circle cx="5.5" cy="4.5" r="1.8" fill="var(--raise)"/><circle cx="10.5" cy="11.5" r="1.8" fill="var(--raise)"/></svg><span data-t="settings">Settings</span></button>
-  <button id="listbtn" class="tool" aria-pressed="true" data-tt="list_tip" title="List: the panel on the right, the selected part and the list of parts">
-    <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="11" rx="2"/><path d="M10 2.5v11"/></svg><span data-t="list">List</span></button>
+  <button id="partsbtn" class="tool" aria-pressed="true" data-tt="parts_tip" title="Parts and buses: the panel on the left">
+    <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="11" rx="2"/><path d="M6 2.5v11"/></svg><span data-t="parts">Parts</span></button>
+  <button id="listbtn" class="tool" aria-pressed="true" data-tt="details_tip" title="Details: the panel on the right, the selected part's numbers and the key">
+    <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="11" rx="2"/><path d="M10 2.5v11"/></svg><span data-t="details">Details</span></button>
   <button id="aboutbtn" class="tool" aria-expanded="false" data-tt="about_tip" title="About: what the stage shows, and the licence">
     <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.2v4M8 4.8v.1"/></svg><span data-t="about">About</span></button>
 </header>
@@ -380,22 +447,51 @@
     </span></div>
   <p class="shint" data-t="language_hint">The window's language. Windows follows Windows' display language.</p>
 </div>
-<details id="key" class="card" open>
-  <summary data-t="key">Key</summary>
-  <ul>
-    <li><svg viewBox="0 0 26 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5" style="fill: var(--key-a)"/><circle cx="21" cy="10" r="3" style="fill: var(--key-a)" opacity="0.5"/></svg>
-      <span data-t="key1">Near and big: louder in the mix. Quiet parts are fainter.</span></li>
-    <li><svg viewBox="0 0 26 16" aria-hidden="true"><ellipse cx="13" cy="8" rx="12" ry="4.5" style="fill: var(--key-b)"/></svg>
-      <span data-t="key2">Stretched sideways: a wide part.</span></li>
-    <li><svg viewBox="0 0 26 16" aria-hidden="true"><circle cx="13" cy="8" r="6" fill="none" style="stroke: var(--key-c)" stroke-width="1.5" stroke-dasharray="2.5 2"/></svg>
-      <span data-t="key3">Outline: a bus or a return.</span></li>
-    <li><svg viewBox="0 0 26 16" aria-hidden="true"><circle cx="13" cy="8" r="6" style="fill: var(--key-a)" opacity="0.3"/></svg>
-      <span data-t="key4">Faint: less sure, or still being measured. Its details say why.</span></li>
-    <li><svg viewBox="0 0 26 16" aria-hidden="true"><path d="M1 8h24" style="stroke: var(--accent)" stroke-width="1.5"/><circle cx="13" cy="8" r="3" style="fill: var(--accent)"/></svg>
-      <span id="keyheight">Height: where you hear it. Your ears are at 3 kHz.</span></li>
-  </ul>
-</details>
+<aside id="parts" data-ta="parts_aria" aria-label="Parts and buses">
+  <div class="phead"><span data-t="parts_title">Parts and buses</span><button id="hideL" class="hidebtn" type="button" data-tt="hide_panel_tip" title="Hide this panel">‹</button></div>
+  <div id="setup"></div>
+  <section id="list" data-ta="list_aria" aria-label="The parts">
+    <div id="listbar"><span data-t="order">Order</span>
+      <span class="seg" role="group" data-ta="order" aria-label="Order">
+        <button id="otrack" aria-pressed="true" data-t="order_track" data-tt="order_track_tip" title="By bus, as the sound goes to the mix, each bus's parts in the host's track order: a row never moves">Tree</button>
+        <button id="olevel" data-t="order_level" data-tt="order_level_tip" title="Nearest first: by level in the mix, as on the stage, sorted again each second">Nearest</button>
+      </span></div>
+    <div id="listscroll">
+      <table>
+        <colgroup><col class="c-ctl"><col class="c-nm"><col class="c-sg"><col class="c-lv"></colgroup>
+        <thead><tr>
+          <th class="ctl" data-tt="col_ctl_tip" title="Follow: draw it or not. Solo: draw only it. Neither changes the analysis"></th>
+          <th class="nm" data-t="col_part" data-tt="col_part_tip" title="The part (its Node), in its colour on the stage">Part</th>
+          <th></th>
+          <th data-t="col_level" data-tt="col_level_tip" title="Level in the mix: the part against the whole mix, in dB (louder is nearer). The bar runs from -40 dB to 0 dB">Level</th>
+        </tr></thead>
+        <tbody id="listbody"></tbody>
+      </table>
+    </div>
+  </section>
+  <section id="view" data-ta="view_aria" aria-label="What the stage draws">
+    <div class="vrow"><span data-t="v_colour">Colour by</span><span class="seg" role="group" data-ta="v_colour">
+      <button id="cown" aria-pressed="true" data-t="c_own" data-tt="c_own_tip" title="Each part in its own colour">Own</button>
+      <button id="cbus" data-t="c_bus" data-tt="c_bus_tip" title="Each part in its bus's colour">Bus</button>
+      <button id="csure" data-t="c_sure" data-tt="c_sure_tip" title="Sure parts in one colour, faint ones in another">Sure</button>
+      <button id="creason" data-t="c_reason" data-tt="c_reason_tip" title="Faint parts in the colour of their reason, as in the key">Reason</button></span></div>
+    <div class="vrow"><span data-t="v_labels">Labels</span><span class="seg" role="group" data-ta="v_labels">
+      <button id="lball" aria-pressed="true" data-t="lb_all" data-tt="lb_all_tip" title="Every part's name">All</button>
+      <button id="lbloud" data-t="lb_loud" data-tt="lb_loud_tip" title="The names of the parts within 12 dB of the loudest; the others show only their sign">Loud</button>
+      <button id="lbsel" data-t="lb_sel" data-tt="lb_sel_tip" title="Only the selected part's name; the others show only their sign">Selected</button></span></div>
+    <div class="vrow"><span data-t="v_show">Show</span><span class="seg" role="group" data-ta="v_show">
+      <button id="shall" aria-pressed="true" data-t="sh_all" data-tt="sh_all_tip" title="Every part heard">All</button>
+      <button id="shsure" data-t="sh_sure" data-tt="sh_sure_tip" title="Only the parts drawn as sure; the others are still analysed, and listed">Sure only</button></span></div>
+    <div class="vbtns">
+      <button id="holdbtn" type="button" aria-pressed="false" data-t="hold" data-tt="hold_tip" title="Hold the picture still; the analysis goes on">Hold</button>
+      <button id="snapbtn" type="button" data-t="snap" data-tt="snap_tip" title="Keep where every part is now as A, while this window is open">Snapshot A</button>
+      <button id="cmpbtn" type="button" aria-pressed="false" data-t="compare" data-tt="compare_tip" title="Draw A beside the parts as they are now" disabled>Compare</button></div>
+  </section>
+</aside>
+<button id="railL" class="rail left" type="button" data-tt="show_panel_tip" title="Show this panel"><span class="chev">›</span><span id="railLtext"></span></button>
+<button id="railR" class="rail right" type="button" data-tt="show_panel_tip" title="Show this panel"><span class="chev">‹</span><span data-t="details">Details</span><i class="rdot"></i></button>
 <aside id="side">
+  <div class="phead"><span data-t="details">Details</span><button id="hideR" class="hidebtn" type="button" data-tt="hide_panel_tip" title="Hide this panel">›</button></div>
   <section id="edit" data-ta="edit_aria" aria-label="The selected part's name, colour and role">
     <div class="row">
       <input id="ename" type="text" maxlength="60" spellcheck="false" data-ta="name" aria-label="Name" disabled>
@@ -426,29 +522,38 @@
     <div id="doct" class="oct"></div>
     <div id="dnotes"><div id="dbus" hidden></div><div id="dtext"></div></div>
   </section>
-  <section id="list" data-ta="list_aria" aria-label="The parts">
-    <div id="listbar"><span data-t="order">Order</span>
-      <span class="seg" role="group" data-ta="order" aria-label="Order">
-        <button id="otrack" aria-pressed="true" data-t="order_track" data-tt="order_track_tip" title="In the host's track order: a row never moves">Track</button>
-        <button id="olevel" data-t="order_level" data-tt="order_level_tip" title="Nearest first: by level in the mix, as on the stage, sorted again each second">Nearest</button>
-      </span></div>
-    <div id="listscroll">
-      <table>
-        <colgroup><col class="c-n"><col class="c-nm"><col class="c-lr"><col class="c-lv"><col class="c-ce"><col class="c-wi"></colgroup>
-        <thead><tr>
-          <th id="thnum">#</th>
-          <th class="nm" data-t="col_part" data-tt="col_part_tip" title="The part (its Node), in its colour on the stage">Part</th>
-          <th data-t="col_lr" data-tt="col_lr_tip" title="Left or right: how far towards a speaker. 100 % is at the speaker; more is beyond it">L/R</th>
-          <th data-t="col_level" data-tt="col_level_tip" title="Level in the mix: the part against the whole mix, in dB (louder is nearer). The bar runs from -40 dB to 0 dB">Level</th>
-          <th id="thcentre" data-t="col_centre">Centre</th>
-          <th data-t="col_width" data-tt="col_width_tip" title="How wide: 0 % one point, 100 % from speaker to speaker">Width</th>
-        </tr></thead>
-        <tbody id="listbody"></tbody>
-      </table>
-    </div>
-  </section>
+<details id="key" open>
+  <summary data-t="key">Key</summary>
+  <ul>
+    <li><svg viewBox="0 0 26 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5" style="fill: var(--key-a)"/><circle cx="21" cy="10" r="3" style="fill: var(--key-a)" opacity="0.5"/></svg>
+      <span data-t="key1">Near and big: louder in the mix. Quiet parts are fainter.</span></li>
+    <li><svg viewBox="0 0 26 16" aria-hidden="true"><ellipse cx="13" cy="8" rx="12" ry="4.5" style="fill: var(--key-b)"/></svg>
+      <span data-t="key2">Stretched sideways: a wide part.</span></li>
+    <li><svg viewBox="0 0 26 16" aria-hidden="true"><circle cx="13" cy="8" r="6" fill="none" style="stroke: var(--key-c)" stroke-width="1.5" stroke-dasharray="2.5 2"/></svg>
+      <span data-t="key3">Outline: a bus or a return.</span></li>
+    <li><svg viewBox="0 0 26 16" aria-hidden="true"><circle cx="13" cy="8" r="6" style="fill: var(--key-a)" opacity="0.3"/></svg>
+      <span data-t="key4">Faint: less sure, or still being measured. Its details say why.</span></li>
+    <li><svg viewBox="0 0 26 16" aria-hidden="true"><path d="M1 8h24" style="stroke: var(--accent)" stroke-width="1.5"/><circle cx="13" cy="8" r="3" style="fill: var(--accent)"/></svg>
+      <span id="keyheight">Height: where you hear it. Your ears are at 2 kHz; the light band, 1 to 3.5 kHz, is where hearing listens closest.</span></li>
+    <li><svg viewBox="0 0 26 16" aria-hidden="true"><path d="M4 2v12M4 4h5M4 8h7M4 12h5" style="stroke: var(--ink-3)" stroke-width="1.3" fill="none"/></svg>
+      <span data-t="key_ruler">The scale at the stage's left edge: heights read at the speakers' distance.</span></li>
+    <li class="kh" data-t="key_why">Faint, and why</li>
+    <li><span class="sg setup">!</span><span data-t="key_setup">Set-up: a Bus First or Bus Last is missing, or the sound goes where MixDome cannot follow it.</span></li>
+    <li><span class="sg effect">~</span><span data-t="key_effect">Effect: what a bus or the master does to it is not followed closely enough now.</span></li>
+    <li><span class="sg settle">…</span><span data-t="key_settle">Settling: still being measured, or sure for less than 2 s.</span></li>
+    <li><span class="sg overlap">≈</span><span data-t="key_overlap">Overlap: another part sounds too much like it to tell their levels apart.</span></li>
+    <li class="kh" data-t="key_what">What it is</li>
+    <li><span class="sg role">↩</span><span data-t="key_return">A return.</span></li>
+    <li><span class="sg role">▢</span><span data-t="key_bus">A bus.</span></li>
+    <li><span class="sg role">?</span><span data-t="key_ask">MixDome asks what it is: click it.</span></li>
+    <li><span class="sg role">○</span><span data-t="key_own">Own: as on its own track, not worked out from the mix yet.</span></li>
+    <li><span class="sg role">±</span><span data-t="key_anti">Anti-phase: its left and right cancel in mono.</span></li>
+    <li><span class="sg role">·</span><span data-t="key_silent">Silent now.</span></li>
+  </ul>
+</details>
 </aside>
 <aside id="cost" class="card" hidden></aside>
+<div id="heldtag" class="card" data-t="held" hidden>Picture held</div>
 <aside id="about" class="card" hidden>
   <div id="abouttext"></div>
   <p><button id="devbtn" type="button">Show analysis details</button></p>

@@ -21,6 +21,9 @@ constexpr int kFastBatchFrames = 8; // the fast gain's frames put in at once, at
 
 constexpr double kPi = 3.14159265358979323846;
 
+// K-weighting's power gain in each band, about: the weight of a band's power in a part's level (the check)
+constexpr double kBandLoud[kBands] = {0.35, 0.8, 0.97, 1.0, 1.15, 1.7, 2.3, 2.5};
+
 template <typename T>
 void grow (std::vector<T>& v, size_t n)
 {
@@ -135,7 +138,8 @@ int bandOfHz (double f) noexcept
 } // namespace
 
 Estimator::Estimator () noexcept
-    : kernel_ (Gram::best ()), herm_ (Gram::bestHerm ()), fold_ (Gram::bestFold ()), cdot_ (Gram::bestCdot ())
+    : kernel_ (Gram::best ()), herm_ (Gram::bestHerm ()), fold_ (Gram::bestFold ()), cdot_ (Gram::bestCdot ()), ddot_ (Gram::bestDdot ()), less_ (Gram::bestLess ()),
+      left_ (Gram::bestLeft ())
 {
 }
 
@@ -298,6 +302,10 @@ void Estimator::configure (double sampleRate, uint32_t frameSize, uint32_t first
     aim_.clear ();
     v_.clear ();
     h_.clear ();
+    shape_.clear ();
+    free_.clear ();
+    unseen_.assign (2 * nb * 3, 0.0);
+    checked_.clear ();
     hPat_.clear ();
     zScale_.clear ();
     hp_.clear ();
@@ -375,6 +383,7 @@ int Estimator::add (uint32_t key)
     found_.push_back (0);
     mono_.push_back (0);
     keep_.push_back (1);
+    checked_.emplace_back ();
     resize (old, -1);
     sizeBatch ();
     detector_.addPart ();
@@ -401,6 +410,7 @@ void Estimator::remove (uint32_t key)
     found_.erase (found_.begin () + at);
     mono_.erase (mono_.begin () + at);
     keep_.erase (keep_.begin () + at);
+    checked_.erase (checked_.begin () + at);
     resize (old, i);
     sizeBatch ();
     detector_.removePart (i);
@@ -560,6 +570,8 @@ void Estimator::resize (size_t oldParts, int removed)
     };
     columns (v_, 0.0);
     columns (h_, 1.0);
+    columns (shape_, 1.0);
+    columns (free_, 1.0);
     columns (hp_, 1.0);
 
     // the path's gains
@@ -1176,7 +1188,7 @@ void Estimator::addFrame (const float* const* parts, const float* mix, int half,
 // explains of what is left beyond chance (the Python reference's detector_stats).
 void Estimator::detectFrame (int half)
 {
-    const size_t n = keys_.size (), rowLen = z (binCount_) * 4;
+    const size_t rowLen = z (binCount_) * 4;
     const int ns = static_cast<int> (sounding_.size ());
     grow (predAll_, rowLen);
     std::fill (predAll_.begin (), predAll_.begin () + static_cast<std::ptrdiff_t> (rowLen), 0.0f);
@@ -1188,6 +1200,19 @@ void Estimator::detectFrame (int half)
     }
     std::fill (detPart_.begin (), detPart_.end (), 0.0);
     std::fill (detOwn_.begin (), detOwn_.end (), 0.0);
+    // the check's next frame, for every part (a silent one's is empty)
+    const size_t span = z (std::max (1, static_cast<int> (std::lround (settings_.checkSeconds * fps_))));
+    for (Checked& k : checked_)
+    {
+        if (k.frame.size () != span)
+        {
+            k.frame.assign (span, {0.0, 0.0, 0.0, 0.0});
+            k.at = 0;
+        }
+        else
+            k.at = (k.at + 1) % span;
+        k.frame[k.at] = {0.0, 0.0, 0.0, 0.0};
+    }
     double band[kBands][4] = {};
     for (int b = 0; b < kBands; ++b)
     {
@@ -1235,12 +1260,18 @@ void Estimator::detectFrame (int half)
             }
             if (own > 0.0)
             {
-                detPart_[z (sounding_[z (r)])] += (dr * dr + di * di) / own - chance;
-                detOwn_[z (sounding_[z (r)])] += own;
+                const size_t i = z (sounding_[z (r)]);
+                const double more = (dr * dr + di * di) / own - chance, w = kBandLoud[b];
+                detPart_[i] += more;
+                detOwn_[i] += own;
+                std::array<double, 4>& k = checked_[i].frame[checked_[i].at];
+                k[0] += w * dr;
+                k[1] += w * own;
+                k[2] += w * w * own * chance;
+                k[3] += w * more;
             }
         }
     }
-    (void) n;
     detector_.frame (band, detPart_.data (), detOwn_.data ());
 }
 
@@ -1254,6 +1285,7 @@ void Estimator::tapFrame (const float* mix, const float* tap, int half)
     const int ns = static_cast<int> (sounding_.size ());
     grow (after_, z (ns) * outLen);
     const int* tb = tap_.bandOf (half);
+    const float* shape = tap_.shape (half);
     const int end = validEnd_[half];
     for (int r = 0; r < ns; ++r)
     {
@@ -1271,10 +1303,11 @@ void Estimator::tapFrame (const float* mix, const float* tap, int half)
                 const double li = m[0] * ai + m[1] * ar + m[2] * bi + m[3] * br;
                 const double rr = m[4] * ar - m[5] * ai + m[6] * br - m[7] * bi;
                 const double ri = m[4] * ai + m[5] * ar + m[6] * bi + m[7] * br;
-                ar = lr;
-                ai = li;
-                br = rr;
-                bi = ri;
+                const float* h = shape + 4 * t;
+                ar = h[0] * lr - h[1] * li;
+                ai = h[0] * li + h[1] * lr;
+                br = h[2] * rr - h[3] * ri;
+                bi = h[2] * ri + h[3] * rr;
             }
             o[3 * t] = static_cast<float> (ar * ar + ai * ai);
             o[3 * t + 1] = static_cast<float> (br * br + bi * bi);
@@ -1384,7 +1417,10 @@ bool Estimator::flushGroup (int g)
         const int len = (batchLen_[q] + 7) & ~7, cap = batchCap_[q];
         float* y = batch_.data () + batchBase_[q];
         if (len > 0)
+        {
+            scoreBand (q, y, cap, len, lnd);
             herm_ (y, rows, cap, len, dotsRe_.data (), dotsIm_.data ());
+        }
         float* re = are_.data () + q * pk;
         float* im = aim_.data () + q * pk;
         if (len > 0)
@@ -1426,6 +1462,138 @@ bool Estimator::flushGroup (int g)
     grpRows_[gi] = 2;
     grpFrames_[gi] = 0;
     return true;
+}
+
+void Estimator::scoreBand (size_t q, const float* y, int cap, int len, double keep)
+{
+    const size_t d = dim (), nb = z (nbCount_), count = z (len);
+    grow (leftShape_, count);
+    grow (leftFree_, count);
+    for (size_t c = 0; c < 2; ++c)
+    {
+        const double* hs = shape_.data () + (c * nb + q) * d * 2;
+        const double* hf = free_.data () + (c * nb + q) * d * 2;
+        const float* m = y + c * z (cap);
+        std::copy (m, m + count, leftShape_.begin ());
+        std::copy (m, m + count, leftFree_.begin ());
+        for (size_t k = 0; k < d; ++k)
+        {
+            if (rowOfCol_[k] < 0)
+                continue;
+            const float a[2] = {static_cast<float> (hs[2 * k]), static_cast<float> (hs[2 * k + 1])};
+            const float b[2] = {static_cast<float> (hf[2 * k]), static_cast<float> (hf[2 * k + 1])};
+            less_ (leftShape_.data (), leftFree_.data (), y + z (rowOfCol_[k]) * z (cap), len, a, b);
+        }
+        double e[3];
+        left_ (leftShape_.data (), leftFree_.data (), len, e);
+        double* u = unseen_.data () + (c * nb + q) * 3;
+        for (int v = 0; v < 3; ++v)
+            u[v] = keep * u[v] + e[v];
+    }
+}
+
+// The mix a of the two that has left least: |shape's + a (free's - shape's)|^2 at its least, over the
+// band's narrow bands and both sides.
+double Estimator::freeShare (int b) const noexcept
+{
+    const size_t nb = z (nbCount_);
+    double e[3] = {0.0, 0.0, 0.0};
+    for (size_t q = 0; q < nb; ++q)
+        if (nbBand_[q] == b)
+            for (size_t c = 0; c < 2; ++c)
+                for (size_t v = 0; v < 3; ++v)
+                    e[v] += unseen_[(c * nb + q) * 3 + v];
+    const double den = e[0] + e[1] - 2.0 * e[2];
+    return den > 0.0 ? std::clamp ((e[0] - e[2]) / den, 0.0, 1.0) : 0.0;
+}
+
+// The chance error of each part's level in side c, band b: what the answer in use leaves of sound it
+// has not seen, spread over the band's readings, times the inverse of the parts' Gram (on columns
+// scaled to unit power, its diagonal: how much of a part's error the others can take up).
+void Estimator::chanceBand (int c, int b, const double* gram, int m)
+{
+    if (m == 0)
+        return;
+    const size_t nb = z (nbCount_), mm = z (m);
+    const double a = freeShare (b);
+    double left = 0.0, count = 0.0;
+    for (size_t q = 0; q < nb; ++q)
+        if (nbBand_[q] == b)
+        {
+            const double* e = unseen_.data () + (z (c) * nb + q) * 3;
+            left += (1.0 - a) * (1.0 - a) * e[0] + a * a * e[1] + 2.0 * a * (1.0 - a) * e[2];
+            count += cnt_[q];
+        }
+    grow (chol_, mm * mm);
+    grow (inv_, mm * mm);
+    grow (invRow_, mm);
+    grow (d_, mm);
+    for (size_t r = 0; r < mm; ++r)
+    {
+        d_[r] = std::sqrt (std::max (gram[r * mm + r], 0.0));
+        invRow_[r] = 0.0;
+    }
+    // the Cholesky L, row by row, and L's inverse beside it: the sums of its columns' squares are the
+    // diagonal wanted
+    for (size_t r = 0; r < mm; ++r)
+    {
+        double* l = chol_.data () + r * mm;
+        for (size_t s = 0; s <= r; ++s)
+        {
+            double v = r == s ? 1.0 + 1e-6 : (d_[r] > 0.0 && d_[s] > 0.0 ? gram[r * mm + s] / (d_[r] * d_[s]) : 0.0);
+            v -= ddot_ (l, chol_.data () + s * mm, static_cast<int> (s));
+            l[s] = r == s ? std::sqrt (std::max (v, 1e-12)) : v / chol_[s * mm + s];
+        }
+        double* x = inv_.data () + r * mm;
+        std::fill (x, x + r, 0.0);
+        for (size_t k = 0; k < r; ++k)
+        {
+            const double f = l[k];
+            const double* w = inv_.data () + k * mm;
+            for (size_t j = 0; j <= k; ++j)
+                x[j] -= f * w[j];
+        }
+        const double inv = 1.0 / l[r];
+        for (size_t j = 0; j < r; ++j)
+        {
+            x[j] *= inv;
+            invRow_[j] += x[j] * x[j];
+        }
+        x[r] = inv;
+        invRow_[r] += inv * inv;
+    }
+    for (size_t r = 0; r < mm; ++r)
+    {
+        if (!(d_[r] > 0.0))
+            continue;
+        const size_t i = z (idx_[r]);
+        const double level = workG_[r] * d_[r]; // in the mix's amplitude
+        const double err = std::sqrt (std::max (left, 0.0) * invRow_[r] / std::max (count, 1.0));
+        levelAcc_[i] += kBandLoud[b] * level * level;
+        chanceAcc_[i] += kBandLoud[b] * (2.0 * level * err + err * err);
+    }
+}
+
+Estimator::Check Estimator::check (int i) const noexcept
+{
+    Check out;
+    if (i < 0 || z (i) >= checked_.size ())
+        return out;
+    const Checked& k = checked_[z (i)];
+    double s[4] = {0.0, 0.0, 0.0, 0.0};
+    for (const auto& f : k.frame)
+        for (size_t v = 0; v < 4; ++v)
+            s[v] += f[v];
+    if (!k.solved || !(s[1] > 0.0))
+        return out;
+    constexpr double kDb = 8.685889638065037; // dB of a small share of an amplitude
+    out.ready = true;
+    out.off = std::fabs (20.0 * std::log10 (std::max (1.0 + s[0] / s[1], 1e-3)));
+    out.spread = kDb * std::sqrt (s[2]) / s[1];
+    out.move = kDb * std::sqrt (std::max (s[3], 0.0) / s[1]);
+    out.chance = k.chance;
+    out.apart = k.apart;
+    return out;
 }
 
 void Estimator::bandGram (int b, const double* w, double* m) const
@@ -1683,6 +1851,11 @@ void Estimator::prepareSolve ()
         mono_[i] = (aC > 0.0 && aC * aC >= (1.0 - 1e-6) * aL * aR) ? 1 : 0;
     }
 
+    levelAcc_.assign (n, 0.0);
+    chanceAcc_.assign (n, 0.0);
+    shapeAcc_.assign (n, 0.0);
+    usedAcc_.assign (n, 0.0);
+
     // the path per side and narrow band: the mix against the parts through the last gains, over
     // their power through them (where that power is not next to nothing, else as it was)
     grow (cd_, 2 * nb * 3);
@@ -1886,6 +2059,7 @@ void Estimator::solveBand (int c, int b)
         workGp_[z (p)] = 1.0;
     }
     regularised (work_.data (), workVec_.data (), m, workG0_.data (), workGp_.data (), workG_.data ());
+    chanceBand (c, b, work_.data (), m);
     std::fill (g.begin (), g.end (), 0.0);
     for (int p = 0; p < m; ++p)
     {
@@ -1915,6 +2089,8 @@ void Estimator::startFilters ()
             }
         }
     hNext_.assign (2 * nb * d * 2, 0.0);
+    shapeNext_.assign (2 * nb * d * 2, 0.0);
+    freeNext_.assign (2 * nb * d * 2, 0.0);
     gamAcc_.assign (2 * n * kBands * 3, 0.0);
     gamPlain_.assign (2 * n * kBands * 3, 0.0);
     levAcc_.assign (2 * n * kBands, 0.0);
@@ -2139,7 +2315,7 @@ void Estimator::solveNarrow (int q)
             }
         }
     }
-    // each side: the answer as far as the data back it, what it leaves of the mix. Its quadratic
+    // each side: the answer as far as sound not seen backs it, what it leaves of the mix. Its quadratic
     // part on the unknowns of the solve (a mono part's two columns are one signal, so their sum
     // carries both; a column without power adds nothing)
     grow (qCols_, mm);
@@ -2173,19 +2349,23 @@ void Estimator::solveNarrow (int q)
             }
             return yy - 2.0 * lin + quad (q, qx_.data (), qCols_.data (), z (unknowns_));
         };
-        double left;
-        if (m > 0 && settings_.evidence > 0.0 && yy > 0.0)
+        if (m > 0 && yy > 0.0)
         {
-            const double rp = std::max (res (hps), 0.0), rf = std::max (res (hs), 0.0);
-            const double gain = (rp - rf) / yy;
-            const double chance = settings_.evidence * m / std::max (cnt_[qq], 1.0) * rf / yy;
-            const double alpha = gain <= chance ? 0.0 : 1.0 - chance / gain;
-            for (size_t a = 0; a < 2 * mm; ++a)
-                hs[a] = hps[a] + alpha * (hs[a] - hps[a]);
-            left = alpha == 0.0 ? rp : (alpha == 1.0 ? rf : std::max (res (hs), 0.0));
+            const double alpha = freeShare (b);
+            double* shape = shapeNext_.data () + (c * nb + qq) * d * 2;
+            double* free = freeNext_.data () + (c * nb + qq) * d * 2;
+            for (size_t a = 0; a < mm; ++a)
+            {
+                const size_t k = z (cols_[a]);
+                for (size_t e = 0; e < 2; ++e)
+                {
+                    shape[2 * k + e] = hps[2 * a + e];
+                    free[2 * k + e] = hs[2 * a + e];
+                    hs[2 * a + e] = hps[2 * a + e] + alpha * (hs[2 * a + e] - hps[2 * a + e]);
+                }
+            }
         }
-        else
-            left = m > 0 ? std::max (res (hs), 0.0) : yy;
+        const double left = m > 0 ? std::max (res (hs), 0.0) : yy;
         double* hq = hNext_.data () + (c * nb + qq) * d * 2;
         for (size_t a = 0; a < mm; ++a)
         {
@@ -2219,6 +2399,10 @@ void Estimator::solveNarrow (int q)
             // the part's own sound as this side hears it: h^H A h over the part's own block
             const double cross = g01 * alr - (h[0] * h[3] - h[1] * h[2]) * ali;
             const double heardHere = g00 * all + g11 * arr + 2.0 * cross;
+            const double* s = shapeNext_.data () + (c * nb + qq) * d * 2 + 4 * i; // and through the path's shape
+            usedAcc_[i] += kBandLoud[b] * heardHere;
+            shapeAcc_[i] += kBandLoud[b] * ((s[0] * s[0] + s[1] * s[1]) * all + (s[2] * s[2] + s[3] * s[3]) * arr +
+                                            2.0 * ((s[0] * s[2] + s[1] * s[3]) * alr - (s[0] * s[3] - s[1] * s[2]) * ali));
             levAcc_[(c * n + i) * kBands + z (b)] += heardHere;
             // its confidence here: per unknown of its own, the data's share of the answer, its
             // columns weighted by their power; of what it lacks, the share owed to the part most like it
@@ -2318,6 +2502,15 @@ void Estimator::finishSolve ()
             }
     }
     h_.swap (hNext_);
+    shape_.swap (shapeNext_);
+    free_.swap (freeNext_);
+    for (size_t i = 0; i < n; ++i)
+    {
+        Checked& k = checked_[i];
+        k.solved = levelAcc_[i] > 0.0 && shapeAcc_[i] > 0.0 && usedAcc_[i] > 0.0;
+        k.chance = k.solved ? 10.0 * std::log10 (1.0 + chanceAcc_[i] / levelAcc_[i]) : 0.0;
+        k.apart = k.solved ? std::fabs (10.0 * std::log10 (usedAcc_[i] / shapeAcc_[i])) : 0.0;
+    }
     refreshPatterns ();
     double rf = 0.0, yy = 0.0;
     for (int k = 0; k < 2 * kBands; ++k)

@@ -9,7 +9,7 @@
 //
 // out.bin, little endian:
 //   4 int64: magic 0x4345524B4E4C ("LNKREC"), version 1, DAW process ID, bins held per frame (576)
-//   then records, each starting with 4 int32: type (1 hop, 2 frame), slot, kind (1 stage, 2 node),
+//   then records, each starting with 4 int32: type (1 hop, 2 frame), slot, kind (SlotKind: 1 stage, 2 node, 3 bus first, 4 bus last),
 //   generation;  then
 //     hop:   int64 number, int64 position, int64 running, double sample rate, double sum LL,
 //            double sum RR, double sum LR, float peak L, float peak R, uint32 frames, uint32 flags

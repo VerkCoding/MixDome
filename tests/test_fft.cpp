@@ -4,6 +4,8 @@
 #include "doctest/doctest.h"
 
 #include "core/measure/fft.h"
+#include "core/stage/fast_fft.h"
+#include "core/stage/gram.h"
 #include "test_support.h"
 
 #include <algorithm>
@@ -137,4 +139,51 @@ TEST_CASE ("fft: forward allocates nothing")
     for (int i = 0; i < 10; ++i)
         f.forward (re.data (), im.data ());
     CHECK (gAllocations.load () == before);
+}
+
+TEST_CASE_TEMPLATE ("fast fft: the same as the plain one, at every length and with every processor", Real, double, float)
+{
+    const double rounding = sizeof (Real) == 8 ? 1e-14 : 3e-6;
+    for (const bool plain : {false, true})
+        for (int n = 8; n <= 65536; n *= 2)
+        {
+            CAPTURE (n);
+            Fft slow;
+            MixDome::FastFftOf<Real> fast;
+            REQUIRE (slow.prepare (n));
+            REQUIRE (fast.prepare (n, plain));
+            CHECK (fast.size () == n);
+            CHECK (fast.fast () == (!plain && n >= 32 && MixDome::Gram::haveAvx2 ()));
+            for (int again = 0; again < 2; ++again) // its own room is used over
+            {
+                std::vector<double> re = randomSignal (7 + again, n), im = randomSignal (8 + again, n);
+                std::vector<Real> re2, im2;
+                for (size_t k = 0; k < re.size (); ++k)
+                {
+                    re2.push_back (static_cast<Real> (re[k]));
+                    im2.push_back (static_cast<Real> (im[k]));
+                    re[k] = re2[k];
+                    im[k] = im2[k];
+                }
+                slow.forward (re.data (), im.data ());
+                fast.forward (re2.data (), im2.data ());
+                double worst = 0.0, off = 0.0, all = 0.0;
+                for (size_t k = 0; k < re.size (); ++k)
+                {
+                    const double a = re[k] - re2[k], b = im[k] - im2[k];
+                    worst = std::max ({worst, std::fabs (a), std::fabs (b)});
+                    off += a * a + b * b;
+                    all += re[k] * re[k] + im[k] * im[k];
+                }
+                CHECK (worst < rounding * std::sqrt (all / n));
+                CHECK (off < (sizeof (Real) == 8 ? 1e-29 : 1e-13) * all); // -130 dB in single precision
+            }
+        }
+    MixDome::FastFftOf<Real> fast;
+    for (int n : {0, 4, 100, 131072})
+    {
+        CHECK_FALSE (fast.prepare (n));
+        CHECK (fast.size () == 0);
+        CHECK_FALSE (fast.fast ());
+    }
 }

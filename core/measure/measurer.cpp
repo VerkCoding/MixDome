@@ -117,7 +117,7 @@ void Measurer::reset () noexcept
     sumLL_ = sumRR_ = sumLR_ = 0.0;
     peakL_ = peakR_ = 0.0;
     frameIndex_ = 0;
-    gathering_ = false;
+    gathering_ = blank_ = false;
     framePosition_ = frameRunning_ = 0;
     framePeak_ = 0.0;
 }
@@ -313,7 +313,7 @@ void Measurer::run (const Sample* left, const Sample* right, int32_t n, const Bl
             }
             if (frameIndex_ == 0)
             {
-                gathering_ = !block.idle;
+                gathering_ = blank_ = !block.idle;
                 framePosition_ = next_ + i;
                 frameRunning_ = running_ + i;
                 framePeak_ = 0.0;
@@ -328,8 +328,21 @@ void Measurer::run (const Sample* left, const Sample* right, int32_t n, const Bl
         const int32_t chunk = std::min ({n - i, static_cast<int32_t> (hopSize - hopIndex_), static_cast<int32_t> (frameSize - frameIndex_)});
         const Sample* l = left + i;
         const Sample* r = right + i;
+        if (gathering_ && (!block.silent || !blank_))
+        {
+            // what was not written while all was silent, or is silent now: zeros
+            const size_t from = block.silent ? static_cast<size_t> (frameIndex_) : 0;
+            const size_t count = block.silent ? static_cast<size_t> (chunk) : blank_ ? static_cast<size_t> (frameIndex_) : 0;
+            std::fill_n (re + from, count, 0.0);
+            std::fill_n (im + from, count, 0.0);
+            blank_ = false;
+        }
         double sLL = sumLL_, sRR = sumRR_, sLR = sumLR_, pkL = 0.0, pkR = 0.0; // peaks of this chunk
-        if (gathering_)
+        if (block.silent)
+        {
+            // nothing to add up
+        }
+        else if (gathering_)
         {
             const double* w = window + frameIndex_;
             double* fr = re + frameIndex_;

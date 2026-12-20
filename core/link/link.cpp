@@ -133,6 +133,7 @@ int Link::adopt (uint32_t index, uint64_t from, uint64_t token, const uint8_t id
     s.heartbeat.store (0, std::memory_order_relaxed);
     s.hopCount.store (0, std::memory_order_relaxed);
     s.frameCount.store (0, std::memory_order_relaxed);
+    s.sound.store (0, std::memory_order_relaxed);
     // every page of the records is written now, so that the audio thread meets no fresh page
     for (HopCell& c : s.hops)
     {
@@ -168,7 +169,7 @@ int Link::claimStage (uint64_t token, const uint8_t id[16]) noexcept
     return take (0, token, id, kSlotStage, false);
 }
 
-int Link::claimNode (uint64_t token, const uint8_t id[16]) noexcept
+int Link::claimNode (uint64_t token, const uint8_t id[16], SlotKind kind) noexcept
 {
     // First a slot whose owner's process has gone (a helper process that died, DESIGN 5.1): the
     // next instances take the dead ones' places (without this, with REAPER's separate process killed, the
@@ -203,7 +204,7 @@ int Link::claimNode (uint64_t token, const uint8_t id[16]) noexcept
                 alive[known++] = Seen {pid, start};
             continue;
         }
-        const int got = take (i, token, id, kSlotNode, false);
+        const int got = take (i, token, id, kind, false);
         if (got >= 0)
             return got;
     }
@@ -211,7 +212,7 @@ int Link::claimNode (uint64_t token, const uint8_t id[16]) noexcept
     for (uint32_t i = 1; i < kSlotCount; ++i)
         if (slot (i).owner.load (std::memory_order_relaxed) == 0)
         {
-            const int got = take (i, token, id, kSlotNode, true);
+            const int got = take (i, token, id, kind, true);
             if (got >= 0)
                 return got;
         }
@@ -290,18 +291,18 @@ int Link::takeOverStage (uint64_t token, const uint8_t id[16]) noexcept
     return takeOverIdle (0, token, id, kSlotStage);
 }
 
-int Link::takeOverNode (uint64_t token, const uint8_t id[16]) noexcept
+int Link::takeOverNode (uint64_t token, const uint8_t id[16], SlotKind kind) noexcept
 {
     const std::lock_guard<std::mutex> lock (activity_);
     for (uint32_t i = 1; i < kSlotCount; ++i)
     {
         const Slot& s = slot (i);
         const uint64_t owner = s.owner.load (std::memory_order_acquire);
-        if (owner == 0 || owner == token || s.kind.load (std::memory_order_acquire) != kSlotNode)
+        if (owner == 0 || owner == token || s.kind.load (std::memory_order_acquire) != static_cast<uint32_t> (kind))
             continue;
         uint8_t other[16];
         if (readId (s, other) && std::memcmp (other, id, 16) == 0)
-            return takeOverIdle (i, token, id, kSlotNode);
+            return takeOverIdle (i, token, id, kind);
     }
     return -1;
 }

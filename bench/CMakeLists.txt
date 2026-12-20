@@ -16,3 +16,8 @@ mixdome_own_flags(estimator_bench)
 add_executable(analyzer_bench analyzer_bench.cpp)
 target_link_libraries(analyzer_bench PRIVATE mixdome_core)
 mixdome_own_flags(analyzer_bench)
+
+# tree_bench: what finding every part's bus, fader and pan by the sound costs.
+add_executable(tree_bench tree_bench.cpp)
+target_link_libraries(tree_bench PRIVATE mixdome_core)
+mixdome_own_flags(tree_bench)

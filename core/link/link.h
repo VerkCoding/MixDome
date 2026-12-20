@@ -49,13 +49,14 @@ public:
     Viewer& viewer () noexcept { return *reinterpret_cast<Viewer*> (static_cast<uint8_t*> (memory_.data) + kViewerAt); }
     const Viewer& viewer () const noexcept { return const_cast<Link*> (this)->viewer (); }
 
-    // Takes the Stage's slot (index 0), or a Node's slot, for the instance with that token
+    // Takes the Stage's slot (index 0), or a Node's slot (or a Bus First's or Bus Last's: they live
+    // among the Nodes'), for the instance with that token
     // (never 0) and identity. A slot is free when it has no owner, or when its owner's
     // process no longer runs; a Node takes a dead owner's slot first, then the lowest free one.
     // Returns the slot's index, or -1: the Stage's slot is taken by a living Stage,
     // or every Node slot is in use.
     int claimStage (uint64_t token, const uint8_t id[16]) noexcept;
-    int claimNode (uint64_t token, const uint8_t id[16]) noexcept;
+    int claimNode (uint64_t token, const uint8_t id[16], SlotKind kind = kSlotNode) noexcept;
 
     // Gives a slot back, if that token still owns it.
     void release (int index, uint64_t token) noexcept;
@@ -78,14 +79,14 @@ public:
     void setActive (int index, uint64_t token, bool active) noexcept;
 
     // For an instance being made active (Fender Studio Pro keeps a song's plug-ins
-    // twice and makes the two sets active by turns): the Stage's slot, or the Node slot carrying
+    // twice and makes the two sets active by turns): the Stage's slot, or the slot of that kind carrying
     // that identity, when its owner is an instance of this process that is not active, taken
     // over for the instance with that token as a fresh claim (a new generation, nothing of the
     // last owner's records), with that identity. What the host said of the track and what the
     // user set stay: the slot is the same part's. -1 when there is no such slot, or its owner is
     // active, or of another process.
     int takeOverStage (uint64_t token, const uint8_t id[16]) noexcept;
-    int takeOverNode (uint64_t token, const uint8_t id[16]) noexcept;
+    int takeOverNode (uint64_t token, const uint8_t id[16], SlotKind kind = kSlotNode) noexcept;
 
     static uint64_t newToken ();
     static void newId (uint8_t id[16]);

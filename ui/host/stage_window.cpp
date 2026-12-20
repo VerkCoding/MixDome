@@ -502,8 +502,9 @@ struct StageWindow::Impl
         }
     }
 
-    // A setting from the page: {name, colour, role, hidden}, each a value to set, or null
-    // to give it back to the host; a key left out is left as it is. Only a live Node's.
+    // A setting from the page: {name, colour, role, hidden, whole}, each a value to set, or null
+    // to give it back to the host; a key left out is left as it is. Only a live Node's, or a live
+    // Bus Last's, which its bus's are kept in: it has no role, and only it can be one shape (whole).
     bool set (const choc::value::ValueView& slotArg, const choc::value::ValueView& what)
     {
         if (!link || !what.isObject ())
@@ -513,7 +514,8 @@ struct StageWindow::Impl
             return false;
         const uint32_t i = static_cast<uint32_t> (slotNumber);
         const Slot& s = link->slot (i);
-        if (s.owner.load (std::memory_order_acquire) == 0 || s.kind.load (std::memory_order_acquire) != kSlotNode)
+        const uint32_t kind = s.kind.load (std::memory_order_acquire);
+        if (s.owner.load (std::memory_order_acquire) == 0 || (kind != kSlotNode && kind != kSlotLast))
             return false;
         PartSettings p {};
         if (!readSettings (*link, i, p))
@@ -532,10 +534,13 @@ struct StageWindow::Impl
         };
         field ("name", kSetName, [&] (const choc::value::ValueView& v) { putName (p.name, v.isString () ? std::string (v.getString ()) : std::string ()); });
         field ("colour", kSetColour, [&] (const choc::value::ValueView& v) { p.colour = static_cast<uint32_t> (v.getWithDefault<double> (0.0)) & 0xFFFFFFu; });
-        field ("role", kSetRole, [&] (const choc::value::ValueView& v) {
-            const double r = v.getWithDefault<double> (0.0);
-            p.role = r == 1.0 ? kRoleBus : r == 2.0 ? kRoleReturn : r == 3.0 ? kRoleAfter : kRolePart;
-        });
+        if (kind == kSlotNode)
+            field ("role", kSetRole, [&] (const choc::value::ValueView& v) {
+                const double r = v.getWithDefault<double> (0.0);
+                p.role = r == 1.0 ? kRoleBus : r == 2.0 ? kRoleReturn : r == 3.0 ? kRoleAfter : kRolePart;
+            });
+        else if (what.hasObjectMember ("whole"))
+            p.flags = what["whole"].isBool () && what["whole"].getBool () ? p.flags | kSetWhole : p.flags & ~static_cast<uint32_t> (kSetWhole);
         field ("hidden", kSetHidden, [&] (const choc::value::ValueView& v) { p.hidden = v.getWithDefault<bool> (false) ? 1u : 0u; });
         if (!(p.flags & kSetName))
             std::memset (p.name, 0, kNameBytes);
@@ -621,14 +626,28 @@ struct StageWindow::Impl
             std::snprintf (buf, sizeof (buf), "%s%.4g", b ? "," : "", finite (s.movement[b]));
             script += buf;
         }
+        // what the sound has a say in, how late its figures are (s), and the buses: the slots of their
+        // two ends, the bus each goes into (-1: none), flags (SceneBusFlags), the shares left
+        // unexplained at the two ends, and how many go into it
+        const auto slotOr = [] (uint32_t slot) { return slot >= kSlotCount ? -1 : static_cast<int> (slot); };
+        std::snprintf (buf, sizeof (buf), "],\"w\":%u,\"la\":%.3g,\"bu\":[", s.way, finite (s.late));
+        script += buf;
+        for (uint32_t i = 0; i < s.buses && i < kSceneBuses; ++i)
+        {
+            const SceneBus& b = s.bus[i];
+            std::snprintf (buf, sizeof (buf), "%s[%d,%d,%d,%u,%.3g,%.3g,%u]", i ? "," : "", slotOr (b.first), slotOr (b.last), slotOr (b.into), b.flags,
+                           finite (b.leftAtStart), finite (b.leftAtEnd), b.children);
+            script += buf;
+        }
         script += "],\"p\":[";
         for (uint32_t i = 0; i < s.parts; ++i)
         {
             const ScenePart& p = s.part[i];
             // slot, flags, Own x y z width, lag, its peak, offset, Estimated x y z width, fit; Hearing's
             // centre, its quarter points, its loudness (sones) and its octave bands; the confidence,
-            // the part it shares its sound with (-1: none), why it is not drawn as sure (SceneWhy) and
-            // its sure bands
+            // the part it shares its sound with (-1: none), why it is not drawn as sure (SceneWhy),
+            // its sure bands, the bus it goes into, the one that why is about, and how far off its
+            // level can be (dB)
             std::snprintf (buf, sizeof (buf), "%s[%u,%u,%.7g,%.7g,%.7g,%.7g,%.5g,%.4g,%lld,%.7g,%.7g,%.7g,%.7g,%.4g,%.7g,%.6g,%.6g,%.5g,[", i ? "," : "",
                            p.slot, p.flags, finite (p.x), finite (p.y), finite (p.z), finite (p.width), finite (p.lag), finite (p.lagPeak),
                            static_cast<long long> (p.offset), finite (p.ex), finite (p.ey), finite (p.ez), finite (p.ew), finite (p.fit), finite (p.hy),
@@ -639,8 +658,8 @@ struct StageWindow::Impl
                 std::snprintf (buf, sizeof (buf), "%s%.4g", o ? "," : "", finite (p.octave[o]));
                 script += buf;
             }
-            std::snprintf (buf, sizeof (buf), "],%.4g,%d,%u,%u]", finite (p.confidence),
-                           p.sharesWith == kSceneNoSlot || p.sharesWith >= kSlotCount ? -1 : static_cast<int> (p.sharesWith), p.why, p.sureBands);
+            std::snprintf (buf, sizeof (buf), "],%.4g,%d,%u,%u,%d,%d,%.3g]", finite (p.confidence), slotOr (p.sharesWith), p.why, p.sureBands, slotOr (p.bus),
+                           slotOr (p.whyBus), finite (p.doubt));
             script += buf;
             // what the page is to draw: the Estimated layer where the part has it
             if (p.flags & kSceneEstimated)

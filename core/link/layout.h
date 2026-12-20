@@ -33,10 +33,12 @@ inline constexpr uint64_t kLinkBeingMade = 1;
 // no Node explains and the size of its time shift in the scene, and per part its confidence and the
 // part it shares its sound with; 9: the role "after the master's processing", and in the scene the
 // tap in use, the detector, what the master's processing adds, and per part whether it is sure,
-// why not, and its sure bands
-inline constexpr uint32_t kLinkLayout = 9;
+// why not, and its sure bands; 10: in each slot, the key of its instance's sound (core/link/sound.h); and
+// the slots of Bus First and Bus Last; 11: in the scene what the sound itself says (core/stage/sound_scene):
+// per part its bus and its doubt, and the buses; and a bus drawn as one shape among the settings
+inline constexpr uint32_t kLinkLayout = 11;
 
-inline constexpr uint32_t kNodeSlots = 512;
+inline constexpr uint32_t kNodeSlots = 512; // the Nodes', and the Bus Firsts' and Bus Lasts' among them
 inline constexpr uint32_t kSlotCount = kNodeSlots + 1; // slot 0 is the Stage's
 inline constexpr uint32_t kHopCells = 64;              // about 1.3 s of hops
 inline constexpr uint32_t kFrameCells = 12;            // about 0.5 s of frames
@@ -50,7 +52,14 @@ enum SlotKind : uint32_t
     kSlotNone = 0, // free, or claimed and not yet filled in: readers pass over it
     kSlotStage = 1,
     kSlotNode = 2,
+    // At the start and at the end of a bus's own effects: what the bus hears and what it sends on.
+    // Neither is a part of the mix.
+    kSlotFirst = 3,
+    kSlotLast = 4,
 };
+
+// Whether the scene has an entry for such a slot: the Stage's and the Nodes'.
+inline constexpr bool kindOnStage (uint32_t kind) noexcept { return kind == kSlotStage || kind == kSlotNode; }
 
 // The response setting: how long the windows of the Own layer are, and so the
 // Estimated layer's, which takes the same. The user's way of looking, kept by the page per user;
@@ -126,6 +135,7 @@ enum PartSetFlags : uint32_t
     kSetColour = 1u << 1,
     kSetRole = 1u << 2,
     kSetHidden = 1u << 3,
+    kSetWhole = 1u << 4, // a bus (its Bus Last): drawn as one shape, its parts not; no value but this
 };
 
 enum PartRole : uint32_t
@@ -186,7 +196,7 @@ struct Slot
     ConfigBlock config;
     std::atomic<uint64_t> settingsSeq; // sequence number around settings, taken by compare-and-swap
     PartSettings settings;            // what the user set
-    uint8_t reserved2[8];
+    std::atomic<uint64_t> sound;      // the key of its instance's sound (core/link/sound.h), 0 while it keeps none
     HopCell hops[kHopCells];
     FrameCell frames[kFrameCells];
 };
@@ -219,21 +229,32 @@ enum SceneFlags : uint32_t
     kSceneLooksAfter = 1u << 10, // the analysis finds it holds the whole mix, as a Node after the master's
                                  // processing would: left out of the estimate until the user says what it is
     kSceneSure = 1u << 11,    // its Estimated values are drawn as sure (why: 0)
+    kSceneBySound = 1u << 12, // its Estimated values are worked out from the sound itself, not estimated
+                              // (Scene::late seconds behind what is heard)
+    kSceneWhole = 1u << 13,   // a whole bus as one part; its slot is its Bus Last's
+    kSceneFolded = 1u << 14,  // in a bus that is drawn as one shape: itself not drawn
 };
 
 // Why a part in the estimate is not drawn as sure (ScenePart::why)
 enum SceneWhy : uint32_t
 {
     kWhyMeasuring = 1u << 0,  // being measured: the estimate has not settled on it (it began, the tap came,
-                              // a move of its own level is being followed, or the detector has seen a sign
-                              // in the last seconds)
-    kWhyConfidence = 1u << 1, // its values stand on the solve's pulls more than on the data (another part
-                              // shares much of its sound)
-    kWhyDetector = 1u << 2,   // the detector is on: processing after the Nodes the Stage cannot follow, or
-                              // sound from no Node
-    kWhyQuiet = 1u << 3,      // much of it lies where it is far under the rest of the mix
+                              // or a move of its own level is being followed)
+    kWhyConfidence = 1u << 1, // other parts could take up some of its level (one shares much of its sound,
+                              // or it lies far under them), or its answer leans on the shape of its whole path
+    kWhyDetector = 1u << 2,   // what the mix makes of it is not followed closely enough: the answer misses it
+                              // on frames it was not made from, or misses it by more and less from moment to
+                              // moment (the detector's cause, Scene::detector, may say why)
     kWhyUnexplained = 1u << 4, // the Nodes do not explain enough of the mix where it sounds (its fit): sound
                               // from no Node in its bands, or an estimate not yet fitted to it
+    // (1u << 3 is not in use)
+    // and where the sound decides (kWayDecides), whyBus the bus it is about:
+    kWhyNoPlace = 1u << 5,    // it, or whyBus on its way, is found in no bus and not in what the Stage hears
+    kWhyNoLast = 1u << 6,     // whyBus has no Bus Last: what it does is not known
+    kWhyBusStart = 1u << 7,   // whyBus hears more than its parts make up: one of them has no Node
+    kWhyBusEnd = 1u << 8,     // what whyBus does to its parts is not followed closely enough
+    kWhyBehind = 1u << 9,     // there was no time to work it out
+    kWhyTwice = 1u << 10,     // it, or whyBus on its way, is heard in more than one bus: no one share is all of it
 };
 
 inline constexpr int kSceneOctaves = 10; // the Hearing strip's octave bands, 31.5 Hz to 16 kHz (core/hearing)
@@ -275,6 +296,11 @@ struct ScenePart
     uint32_t sharesWith = kSceneNoSlot; // the part whose sound is nearly the same, when the split between the two is in doubt (kSceneNoSlot: none)
     uint32_t why;           // SceneWhy: why it is not drawn as sure (0 with kSceneSure)
     uint32_t sureBands;     // bit b: its band b (records.h) is sure (its level there within the share kept)
+    // by the sound (core/stage/sound_scene)
+    uint32_t bus = kSceneNoSlot;    // the bus it goes into: its Bus First's slot, 0 the master, kSceneNoSlot not found
+    uint32_t whyBus = kSceneNoSlot; // the bus that why is about
+    float doubt;            // how far off its level can be, dB (99: not known yet)
+    uint32_t reserved;
 };
 
 // How the rest of the mix covers the part the window points at (the header's focus), worked out
@@ -285,6 +311,38 @@ enum SceneMaskingFlags : uint32_t
     kMaskingReady = 1u << 0,   // the values below are this part's
     kMaskingNoPlace = 1u << 1, // none can be worked out: the mix itself, or a part whose frames are not of the mix's shape
 };
+
+// What the sound itself has a say in (Scene::way).
+enum SceneWay : uint32_t
+{
+    kWayEstimate = 0, // nothing: a Node after the master's processing is in use, or the Stage keeps no sound
+    kWayAdds = 1,     // a part sure by the sound is shown so; the others as estimated
+    kWayDecides = 2,  // there are Bus Firsts or Bus Lasts: what is not sure by the sound is not sure
+};
+
+enum SceneBusFlags : uint32_t
+{
+    kBusHeard = 1u << 0,   // it sounds now
+    kBusNoLast = 1u << 1,  // its Bus First has no Bus Last on its channel
+    kBusNoFirst = 1u << 2, // its Bus Last has no Bus First: taken for a part
+    kBusMaster = 1u << 3,  // it ends at the Stage
+    kBusOpen = 1u << 4,    // for some seconds it has heard more than its parts make up
+    kBusWhole = 1u << 5,   // drawn as one shape (kSetWhole)
+    kBusLost = 1u << 6,    // it sounds, and for some seconds its end is found in no bus and not in what the Stage hears
+    kBusMoves = 1u << 7,   // for some seconds what its effects leave unexplained has looked like a delay or a filter that moves (tape wow and flutter, vibrato, a drift, an auto-filter)
+};
+
+struct SceneBus
+{
+    uint32_t first, last;   // the slots of its two ends (kSceneNoSlot: none; the master's last is the Stage's, and so is its first where it has none)
+    uint32_t into;          // the bus it goes into, as ScenePart::bus
+    uint32_t flags;         // SceneBusFlags
+    float leftAtStart;      // the share of what it hears that its parts do not make up, 0 to 1
+    float leftAtEnd;        // and of what it sends on that does not follow from what it hears
+    uint32_t children;
+    uint32_t reserved;
+};
+inline constexpr uint32_t kSceneBuses = 128; // more are not told
 
 struct SceneMasking
 {
@@ -315,8 +373,11 @@ struct Scene
     float added;                 // the share of the tap's power the master's processing adds (its transfer leaves), 0 to 1
     float addedBand[kBands];     // the same per band (records.h)
     float movement[kBands];      // how fast the master's processing moves its gain, per band, dB from frame to frame
-    uint32_t reserved;
+    uint32_t way;                // SceneWay
+    float late;                  // seconds the values by the sound are behind what is heard
+    uint32_t buses;              // entries of bus in use
     SceneMasking masking;        // the focus's
+    SceneBus bus[kSceneBuses];
     ScenePart part[kSlotCount];
 };
 

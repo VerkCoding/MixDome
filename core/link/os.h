@@ -40,6 +40,9 @@ uint32_t dawProcessId () noexcept;
 // when there is no such process.
 uint64_t processStart (uint32_t pid) noexcept;
 
+// Processor time this process has used so far, seconds (for tools).
+double processSeconds () noexcept;
+
 // True while the process with that ID that began at that time still runs.
 bool processAlive (uint32_t pid, uint64_t start) noexcept;
 
@@ -50,6 +53,10 @@ std::vector<uint32_t> processesNamed (const std::string& exeName);
 // way to the host's threads and to other programs, so that under full load the picture slows,
 // never the host. False when the system refuses it (the thread then runs as it was).
 bool lowerThisThread () noexcept;
+
+// A thread lowered so back to normal, by whoever waits for its end: under full load it might not
+// get to run for seconds. thread: std::thread's native_handle ().
+bool raiseThread (void* thread) noexcept;
 
 // A thread's sleeps to moments on std::chrono::steady_clock (the Stage's analysis, a step every
 // 50 ms), each ending after its moment, never before it, whatever timer the system runs

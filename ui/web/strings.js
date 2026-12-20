@@ -30,6 +30,14 @@ const en = {
     (bands ? `: ${bands}. A part's level in those bands may read a little low.` : "."),
   pt_before_tip: "Each part as the Stage's mix has it, before any processing after the Stage. If a compressor, limiter or tape comes after the Stage, " +
     "what you hear differs: put a MixDome Node last on the master and set it to After master to see the parts as heard.",
+  pt_stage: "As heard at the Stage",
+  pt_stage_s: "At the Stage",
+  pt_stage_tip: (late) => "Each part as the mix has it where the Stage is: after its fader and pan, its buses, and the master's processing up to the Stage. " +
+    `It is worked out from the sound itself and shown ${late} s after it is heard. Keep the Stage last on the master, before any reference or room correction plug-in.`,
+  sure_whole: (n, of) => `${n} of ${of} parts sure`,
+  sure_brief: (n, of) => `${n} of ${of} sure`,
+  sure_chip_tip: "How many of the parts heard now are drawn as sure: their level in the mix is worked out from the sound itself, to within 1 dB. The others are drawn faint, and their details say why.",
+  following_tip: "Measuring: the analysis is still following these parts to the Stage, so they are drawn faint. It takes about 10 s after the window opens or a part begins.",
   expl_measuring: "Explained by the Nodes: measuring",
   expl_measuring_s: "Measuring",
   expl_whole: (pct) => `${pct} % explained by the Nodes`,
@@ -50,8 +58,6 @@ const en = {
   vfront_tip: "Seen from behind the listener: left to right and low to high",
   settings: "Settings",
   settings_tip: "Settings: Response, Listening, Hide under, Theme and Language",
-  list: "List",
-  list_tip: "List: the panel on the right, the selected part and the list of parts",
   about: "About",
   about_tip: "About: what the stage shows, and the licence",
 
@@ -61,20 +67,43 @@ const en = {
   hide: "Hide",
   show: "Show",
   notice_hide_tip: "Hide this until it happens again",
-  n_proc_line: "Processing after the Nodes moves the levels in a way the Stage cannot follow: parts drawn faint.",
-  n_nonode_line: "Much of the mix comes from no Node: parts drawn faint.",
+  n_proc_line: "Processing after the Nodes moves the levels in a way the Stage cannot follow: the parts it moves are drawn faint.",
+  n_nonode_line: "Much of the mix comes from no Node: the parts it sounds with are drawn faint.",
   n_low_line: (pct) => `The Nodes explain only ${pct} % of the mix.`,
   n_nonode: "Much of the mix comes from no Node: a track without one, noise, or an effect that changes over time, such as a modulated reverb or a doubler. " +
-    "The parts are drawn faint, as less sure. Put a Node last on each track you want on the stage.",
+    "The parts whose level it puts in doubt are drawn faint, as less sure. Put a Node last on each track you want on the stage.",
   n_low: (pct) => `The Nodes explain only ${pct} % of the mix. The rest is sound from no Node: a track without one, noise, or an effect that changes over time, ` +
     "such as a modulated reverb or a doubler. Put a Node last on each track you want on the stage. " +
     "Parts the analysis has not yet fitted read low too, for a while after they begin: two parts of nearly the same sound that begin together can take 20 s or more.",
   proc_tap: "Processing after the Nodes and before the Stage moves the parts' levels in a way the Stage cannot follow, such as a compressor or other dynamic processing " +
-    "on a bus after its Nodes. A reverb or delay return without a Node can look the same. The parts are drawn faint, as less sure. " +
-    "The master's own processing is followed, through the Node set to After master. If a return has no Node, put one last on it and mark it Return.",
+    "on a bus after its Nodes. A reverb or delay return without a Node can look the same. The parts it moves too much are drawn faint, as less sure. " +
+    "The master's own processing is followed, through the Node set to After master. On a bus, put a MixDome Bus First at its start and a MixDome Bus Last at its end. If a return has no Node, put a MixDome FX Return last on it.",
   proc_notap: "Processing after the Nodes moves the parts' levels in a way the Stage cannot follow, such as a compressor, limiter or tape after them, on the master or on a bus. " +
-    "A reverb or delay return without a Node can look the same. The parts are drawn faint, as less sure. If it is on the master, put the Stage first on the master, " +
-    "before it, and a Node last on the master set to After master: the parts are then shown as heard after it. If a return has no Node, put one last on it and mark it Return.",
+    "A reverb or delay return without a Node can look the same. The parts it moves too much are drawn faint, as less sure. If it is on the master, put the Stage first on the master, " +
+    "before it, and a Node last on the master set to After master: the parts are then shown as heard after it. Or put a MixDome Bus First at the start of the bus or the master that has it, a MixDome Bus Last at the end of a bus, and the Stage last on the master. If a return has no Node, put a MixDome FX Return last on it.",
+  // what is missing at a bus: its line, the whole notice, and in its row. master: the mix itself
+  bl_nolast: (bus) => `${bus} has no Bus Last.`,
+  bl_nofirst: (bus) => `${bus} has no Bus First.`,
+  bl_lost: (bus) => `${bus} is not found at the Stage.`,
+  bl_open: (bus, master) => (master ? "The mix holds more than its parts make up." : `${bus} hears more than its parts make up.`),
+  bl_moves: (bus) => `${bus} moves the sound in time.`,
+  bn_nolast: (bus) => `${bus} has a Bus First and no Bus Last. Put a MixDome Bus Last on the same channel, after every other effect. Until then the parts that go through it are not sure.`,
+  bn_nofirst: (bus) => `${bus} has a Bus Last and no Bus First, so it is taken for one part. Put a MixDome Bus First on the same channel, before every other effect.`,
+  bn_lost: (bus) => `${bus} is not found at the Stage: what it sends on is in no other bus, and not in what the Stage hears. Either it leaves by another output, ` +
+    "or it goes through a channel with effects that has no Bus First and Bus Last.",
+  bn_open: (bus, master) => (master
+    ? "The mix holds more than its parts make up. Either a track or a return goes to the master without a Node: put a Node last on the track, or a MixDome FX Return last on the return. Or the master has effects before the Stage: put a MixDome Bus First on the master, before them. Or a part reaches the master by a second way, such as a send: that one cannot be told apart yet."
+    : `${bus} hears more than its parts make up: a track or a return goes into it without a Node, or a part reaches it by a second way, such as a send. Put a Node last on each track, an FX Return last on each return, and a Bus First and a Bus Last on each bus that has effects.`),
+  bn_moves: (bus) => `${bus} has an effect that moves the sound in time or sweeps a filter, such as tape wow and flutter, vibrato, a drift or an auto-filter. The parts that go through it cannot be followed closely enough, so they are drawn faint. A delay that moves does not change their levels: bypass it while you read the Stage, and turn it back on after. A filter that sweeps does change them, so with it they stay faint.`,
+  bi_nolast: "no Bus Last",
+  bi_nofirst: "no Bus First",
+  bi_lost: "not found at the Stage",
+  bi_open: "more than its parts",
+  bi_moves: "moves the sound in time",
+  n_and_more: (n) => ` And ${n} more.`,
+  the_master: "the master",
+  whole_note: (why) => `${why[0].toUpperCase()}${why.slice(1)}.`,
+  bus_n: (n) => `Bus ${n}`,
   line_rendering: "The stage comes back when the host plays again.",
   line_ownclock: "The host plays at another rate: the mix cannot be lined up, parts shown as on their own tracks.",
   line_mix: (asHeard, where, width, hearing, centre) => `Mix${asHeard ? " as heard" : ""}: ${where}, ${width} % wide, ${hearing ? "heard" : "spectral"} centre ${centre}`,
@@ -126,9 +155,76 @@ const en = {
   key2: "Stretched sideways: a wide part.",
   key3: "Outline: a bus or a return.",
   key4: "Faint: less sure, or still being measured. Its details say why.",
-  key_height_hearing: "Height: where you hear it. Your ears are at 3 kHz.",
-  key_height_signal: "Height: spectral centre. Your ears are at 3 kHz.",
-  g_ear: "3 kHz, ear level",
+  key_height_hearing: "Height: where you hear it. Your ears are at 2 kHz; the light band, 1 to 3.5 kHz, is where hearing listens closest.",
+  key_height_signal: "Height: its spectral centre. Your ears are at 2 kHz; the light band, 1 to 3.5 kHz, is where hearing listens closest.",
+  g_ear: "2 kHz, ear level",
+  g_band: "1 to 3.5 kHz, where hearing listens closest",
+  key_ruler: "The scale at the stage's left edge: heights read at the speakers' distance.",
+  key_why: "Faint, and why",
+  key_setup: "Set-up: a Bus First or Bus Last is missing, or the sound goes where MixDome cannot follow it.",
+  key_effect: "Effect: what a bus or the master does to it is not followed closely enough now.",
+  key_settle: "Settling: still being measured, or sure for less than 2 s.",
+  key_overlap: "Overlap: another part sounds too much like it to tell their levels apart.",
+  key_what: "What it is",
+  key_return: "A return.",
+  key_bus: "A bus.",
+  key_ask: "MixDome asks what it is: click it.",
+  key_own: "Own: as on its own track, not worked out from the mix yet.",
+  key_anti: "Anti-phase: its left and right cancel in mono.",
+  key_silent: "Silent now.",
+  parts: "Parts",
+  parts_tip: "Parts and buses: the panel on the left, the list and what the stage draws",
+  parts_title: "Parts and buses",
+  parts_aria: "Parts and buses",
+  details: "Details",
+  details_tip: "Details: the panel on the right, the selected part's numbers and the key",
+  hide_panel_tip: "Hide this panel",
+  show_panel_tip: "Show this panel",
+  setup_buses: "buses with both ends",
+  setup_sure: "parts sure",
+  setup_none: "Nothing heard yet",
+  sure_short: "sure",
+  col_ctl_tip: "Follow: draw it or not. Solo: draw only it. Neither changes the analysis",
+  follow_on_tip: "Drawn: click to stop drawing it (kept with the project; the analysis goes on)",
+  follow_off_tip: "Not drawn: click to draw it again",
+  solo_tip: "Solo: draw only the soloed rows (while this window is open; the analysis goes on)",
+  solo_bus_tip: "Solo: draw only this bus and what goes through it, and the other soloed rows",
+  solo_clear_tip: "Let every solo go",
+  solo_none_tip: "Nothing is soloed",
+  view_aria: "What the stage draws",
+  v_colour: "Colour",
+  c_own: "Own",
+  c_own_tip: "Each part in its own colour",
+  c_bus: "Bus",
+  c_bus_tip: "Each part in the colour of the bus it goes into; a part going straight into the master in grey",
+  c_sure: "Sure",
+  c_sure_tip: "Sure parts in one colour, faint ones in another, those still settling in grey",
+  c_reason: "Reason",
+  c_reason_tip: "Faint parts in the colour of their reason, as their sign and the key have it; sure ones in one colour",
+  v_labels: "Labels",
+  lb_all: "All",
+  lb_all_tip: "Every part's name",
+  lb_loud: "Loud",
+  lb_loud_tip: "The names of the parts within 12 dB of the loudest; the others keep only their sign",
+  lb_sel: "Selected",
+  lb_sel_tip: "Only the selected part's name and the one under the mouse; the others keep only their sign",
+  v_show: "Show",
+  sh_all: "All",
+  sh_all_tip: "Every part heard",
+  sh_sure: "Sure only",
+  sh_sure_tip: "Only the parts drawn as sure; the others are still analysed and listed",
+  hold: "Hold",
+  hold_tip: "Hold the picture still; the analysis goes on, and the picture catches up when it is let go",
+  held: "Picture held",
+  snap: "Snapshot A",
+  snap_tip: "Keep where every part is now as A, while this window is open, to compare with later",
+  snap_again_tip: (time) => `A was taken at ${time}. Click to take it again now`,
+  compare: "Compare",
+  compare_tip: "Draw A beside the parts as they are now: an outline where each was, a line to where it is",
+  why_hold: "sure for less than 2 s: drawn faint until it stays sure for 2 s on end, so that it does not blink",
+  d_mix_state: "nothing selected",
+  d_hint_mix: "The mix's own figures while no part is selected. Click a part on the stage or in the list for its numbers, and to name it, colour it, mark it as a bus or a return, or hide it.",
+  since_a: (az, db, then, now) => `Since A: ${az === null ? "not moved sideways" : `moved ${az}`}, ${db} dB, height ${then} then and ${now} now.`,
   g_you: "you",
   g_mix: "0 dB, the mix",
   node_n: (n) => `Node ${n}`,
@@ -145,22 +241,34 @@ const en = {
   mk_silent: "silent",
   mk_antiphase: "anti-phase",
   mk_ownclock: "own clock",
+  mk_whole: "bus",
+  mk_nofirst: "no Bus First",
+  why_whole: "a whole bus drawn as one shape: what goes into it is not drawn. Its button in the list draws its parts again",
+  why_nofirst: "this bus has a Bus Last and no Bus First, so it is taken for one part",
+  why_following: "the analysis is still following its sound to the Stage. It takes about 10 s after the window opens, after it begins, or after the mix is changed",
+  why_nolast: (bus) => `it goes through ${bus}, which has no Bus Last: what is done to it there is not known`,
+  why_busstart: (bus, master) => (master ? "the mix holds sound its parts do not make up, or the master has effects before the Stage and no Bus First"
+    : `it goes into ${bus}, which also hears sound its parts do not make up`) + ". The analysis may take some of that for this part",
+  why_noplace: (bus) => (bus ? `what ${bus} sends on` : "its sound") + " is found in no bus and not in what the Stage hears: it leaves by another output, goes through a channel with effects that has no Bus First and Bus Last, or goes into a bus together with a track that has no Node",
+  why_twice: (bus) => (bus ? `what ${bus} sends on` : "its sound") + " goes into more than one bus at once, as with a send before the fader or to a parallel bus: how much of it reaches the mix by each way is not known",
+  why_busend: (bus) => `it goes through ${bus}, and what the effects there do to it now is not followed closely enough (they add sound of their own, as a reverb or a chorus does, change fast, as a phaser or a hard-working multiband compressor does, or move the sound in time faster and deeper than can be followed, as a tape with very strong wow and flutter does)`,
+  why_busmoves: (bus) => `it goes through ${bus}, where an effect moves the sound in time or sweeps a filter (tape wow and flutter, vibrato, a drift, an auto-filter), and what it does cannot be followed closely enough`,
+  why_behind: "there was no time to work it out: the computer is busy, or the session is very large",
   why_bus: "marked as a bus: it carries other parts, drawn as an outline",
   why_return: "marked as a return (an effect's return): drawn as an outline",
   why_after: "set as after the master's processing: the mix as heard, not a part, so not drawn",
   why_mixq: "it holds the whole mix, as a Node last on the master would. Click it to say what it is",
   why_busq: "other parts explain all of it: it seems to carry them. Click it to say which it is",
   why_own: "not estimated yet: drawn faint, as it sounds on its own track, before its fader and pan",
-  why_measuring: "the analysis is still settling on it (it began, the Node after the master's processing came, its level is moving, " +
-    "or the mix showed a sign of processing the Stage cannot follow in the last seconds): drawn faint until its level holds within 0.5 dB for 2 s",
-  why_processing: "processing after the Nodes moves the parts' levels in a way the Stage cannot follow, such as a compressor, limiter or tape after them; " +
+  why_measuring: "the analysis is still settling on it (it began, the Node after the master's processing came, or its level is moving): " +
+    "drawn faint until its level holds within 0.5 dB for 2 s",
+  why_processing: "processing after the Nodes moves its level in a way the Stage cannot follow closely enough, such as a compressor, limiter or tape after them; " +
     "a reverb or delay return without a Node can look the same",
   why_nonode: "much of the mix comes from no Node, and the analysis may take some of it for this part",
-  why_unfollowed: "the mix holds level changes or sound the Stage does not follow",
-  why_shared: "another part sounds nearly the same, so its numbers lean on what a mix usually is more than on its sound",
-  why_unexplained: "the Nodes explain under 95 % of the mix where it sounds (Explained, above): sound from no Node there, " +
+  why_unfollowed: "what the mix makes of it is not followed closely enough: its level could be off by more than a sure one may be",
+  why_shared: "the mix does not tell its level apart from the other parts' well enough: one of them sounds nearly the same, or it lies far under them",
+  why_unexplained: "the Nodes explain under 99.5 % of the mix where it sounds (Explained, above): sound from no Node there, " +
     "or the analysis has not yet fitted it, as with two parts of nearly the same sound that begin together",
-  why_quiet: "much of it lies where the rest of the mix is far louder, so its level there cannot be read well",
   why_silent: "nothing heard from it now: it moves back and fades away",
   why_antiphase: "its left and right are out of phase: heard wider than the speakers, and they cancel in mono",
   why_ownclock: "its host's play position does not follow the audio (a play rate other than 1): it counts on its own, and is left out of lining up with the mix",
@@ -186,6 +294,7 @@ const en = {
   ask_after: "This holds the whole mix, as a Node last on the master would. Is it after the master's processing? Until you answer, it is kept out of the estimate.",
   ask_after_after_tip: "It is last on the master, after every compressor, limiter or tape: the stage then shows the parts as heard after it",
   ask_bus: "This looks like a bus: other parts explain all of it. Until you answer, it is kept out of the estimate.",
+  ask_bus_sound: "This looks like a bus: other parts explain all of it. If it is one, mark it, or take the Node off: counted twice, its sound makes its parts less sure.",
   ask_bus_tip: "Mark it as a bus: it carries other parts",
   ask_mark_bus: "Mark as bus",
   ask_part: "It is a part",
@@ -208,8 +317,8 @@ const en = {
   f_out: "Heard out",
   heardout_tip: "How far its level stands over where the average listener stops picking an instrument out of a mix",
   f_conf: "Confidence",
-  sure_tip: "How far its numbers stand on the mix itself. Lower when another part sounds nearly the same, or when little of its sound reaches the mix: " +
-    "there the analysis leans on what a mix usually is (a fader, a pan and the same chain for every part) rather than on the sound.",
+  sure_tip: "How far off its level in the mix can be, as the analysis reads it from the sound. It is more when another part sounds nearly the same, " +
+    "when it lies far under the others, or when something after the Nodes moves its level. No figure: not measured yet, or too far off to read.",
   f_expl: "Explained",
   expl_tip: "How much of the mix the Nodes explain where this part sounds",
   never: "never",
@@ -226,8 +335,10 @@ const en = {
     after: "Loudness at its level as heard, after the master's processing",
     after_less: "Loudness at its level as heard, after the master's processing, less sure",
     before: "Loudness at its level at the Stage, before the master's processing",
+    stage: "Loudness at its level at the Stage",
   }[where]) + `${fading ? ", when last heard" : ""}, at the ${listen} listening level. Half of it lies between ${lo} and ${hi}.` +
     (hint ? " With a limiter or other gain after the Stage, set Listening to how loud you hear the mix." : ""),
+  cover_whole: "What covers it is worked out for single parts, not for a whole bus.",
   cover_noplace: "What covers it cannot be worked out: its frames are not like the mix's.",
   cover_working: "Working out what covers it (about a second of its sound).",
   out_never: "The rest of the mix covers all of it, at any level near its own.",
@@ -248,8 +359,9 @@ const en = {
   after_other: (name) => `Set as after the master's processing, but not in use: ${name} is. Only one Node is used as that.`,
   after_notyet: "Set as after the master's processing, not in use yet: it is used once it is heard with the mix. It must be last on the master, after every compressor, limiter or tape.",
   inmix_est: (where) => "In the mix: after its fader, pan and width, the buses it goes through and the effects on its way to the master" +
-    (where === "after" ? ", and the master's processing: as heard" : where === "after_less" ? ", and the master's processing: as heard, less sure" : ", before the master's processing") +
+    (where === "after" ? ", and the master's processing: as heard" : where === "after_less" ? ", and the master's processing: as heard, less sure" : where === "stage" ? ", as far as the Stage" : ", before the master's processing") +
     ", as estimated from the mix.",
+  inmix_sound: (path, late) => `In the mix: worked out from the sound itself, after its fader and pan${path.length ? `, then through ${path.join(", ")}` : ""}. Shown ${late} s after it is heard.`,
   inmix_bus: "A bus: drawn as it sounds on its own track (the estimate leaves buses out).",
   inmix_ask: "Own: as it sounds on its own track, until you say what it is (above).",
   inmix_own: "Own: not estimated yet, so drawn as it sounds on its own track, before its fader and pan.",
@@ -260,26 +372,22 @@ const en = {
   // the list
   list_aria: "The parts",
   order: "Order",
-  order_track: "Track",
-  order_track_tip: "In the host's track order: a row never moves",
+  order_track: "Tree",
+  order_track_tip: "By bus, as the sound goes to the mix, each bus's own in the host's track order: a row never moves",
   order_level: "Nearest",
   order_level_tip: "Nearest first: by level in the mix, as on the stage, sorted again each second",
-  col_num_track_tip: "The track's number in the host",
-  col_num_level_tip: "Nearest first, by level in the mix",
   col_part: "Part",
   col_part_tip: "The part (its Node), in its colour on the stage",
-  col_lr: "L/R",
-  col_lr_tip: "Left or right: how far towards a speaker. 100 % is at the speaker; more is beyond it",
   col_level: "Level",
   col_level_tip: "Level in the mix: the part against the whole mix, in dB (louder is nearer). The bar runs from -40 dB to 0 dB",
-  col_centre: "Centre",
-  col_centre_hearing_tip: "Heard centre: where the ear hears it, the centre of its loudness at its level in the mix, and so how high it is drawn",
-  col_centre_signal_tip: "Spectral centre: where its sound sits in frequency, and so how high it is drawn",
-  col_width: "Width",
-  col_width_tip: "How wide: 0 % one point, 100 % from speaker to speaker",
   mix_row: "The mix",
   mix_row_heard: "The mix as heard",
   mix_row_tip: "The whole mix at the Stage, before any processing after it, for comparison: the levels below are against it",
+  mix_row_stage_tip: "The whole mix as the Stage hears it, for comparison: the levels below are against it",
+  bus_inside: (n) => `${n} inside`,
+  bus_working: "working it out",
+  fold_tip: "Draw this bus as one shape",
+  unfold_tip: "Draw what is in this bus",
   mix_row_heard_tip: "The whole mix as heard, after the master's processing, for comparison: the levels below are against it",
   head_buses: "Buses and returns: they carry other parts",
   head_after: "After the master's processing: the mix as heard, its level against the mix at the Stage",
@@ -300,17 +408,18 @@ const en = {
   <p>MixDome draws where each part of your mix sits while it plays. Every track with a MixDome Node is a shape on the stage:</p>
   <ul>
     <li><b>Left or right</b>: where you hear it. The speakers stand at 30° on each side.</li>
-    <li><b>Low or high</b>: from 20 Hz at the floor to 20 kHz at the top, by the switch in the top bar. <b>Hearing</b>, the first choice: where your ear hears the part, the centre of its loudness at its level in the mix, after the ear's sensitivity to each frequency and how a sound spreads inside the ear. <b>Signal</b>: its spectral centre, the middle of its power by frequency. Your ears and the speakers' tweeters are at 3 kHz, where hearing is most sensitive.</li>
+    <li><b>Low or high</b>: from 20 Hz at the floor to 20 kHz at the top, by the switch in the top bar. <b>Hearing</b>, the first choice: where your ear hears the part, the centre of its loudness at its level in the mix, after the ear's sensitivity to each frequency and how a sound spreads inside the ear. <b>Signal</b>: its spectral centre, the middle of its power by frequency. The height runs on the scale of the ear's own filters (the ERB scale), so the middle of the range, where most of a mix is heard, takes most of the wall. Your ears and the speakers' tweeters are at 2 kHz, and the light band from 1 to 3.5 kHz is where hearing listens closest. The scale at the stage's left edge reads the heights at the speakers' distance.</li>
     <li><b>Near and big</b>: its level against the whole mix. The rings on the floor mark 0, −10, −20 and −30 dB. Quieter parts are also drawn fainter.</li>
     <li><b>Stretched sideways</b>: wide, when its left and right have little in common.</li>
   </ul>
-  <p>Each part is shown where the mix puts it: after its fader, pan and width, the buses it goes through and the effects on its way to the master, such as an EQ or a widener. MixDome works this out by comparing the parts with the mix, without reading the host's routing. For about the first second it shows a part as it sounds on its own track and marks it "own". The figure in the top bar says how much of the mix the Nodes explain; the rest is sound from no Node, such as a track without one, noise, or a modulated reverb or doubler.</p>
-  <p>A part's details also give its confidence: how far its numbers stand on the mix itself. It is lower when little of the part's sound reaches the mix, or when another part sounds nearly the same, such as a double or a second microphone on the same instrument. Then the details name that part: the level of the two together is sure, how it splits between them less so.</p>
-  <p>Put a Node last on every track you want on the stage, and the Stage first on the master, before any compressor, limiter or tape effect, or first on the premaster bus that has them. To see the parts as heard after that processing, put one more Node last on the master, after everything, and set it to <b>After master</b>: the Stage then carries each part through what the processing does to the mix. The parts are then shown a moment late, by the processing's delay (about a third of a second in REAPER after a mastering chain). The top bar names the point the stage shows: as heard, after the master's processing; before the master's processing; or after processing the Stage cannot follow, when a compressor, limiter or tape after the Nodes moves the levels in a way it cannot follow. A Node on a bus or a group track should be marked as a bus (click it, then Bus), or the parts that go through it read far too quiet. When MixDome finds a part that other parts explain, it asks whether it is a bus; when it finds a Node that holds the whole mix, whether it is After master.</p>
-  <p>A part is drawn in full only when its numbers are sure: it has been measured for a few seconds and holds steady, its confidence is high, the Nodes explain nearly all of the mix where it sounds, and nothing after the Nodes moves the levels in a way the Stage cannot follow. Otherwise it is drawn faint and marked "measuring" or "less sure", and its details say why; its numbers are still there, marked less sure. After the Stage starts or is moved, parts are measuring for a few seconds. After it is moved back before processing it had been placed after, they can stay less sure for about 40 seconds of playing.</p>
+  <p>Each part is shown where the mix puts it: after its fader, pan and width, the buses it goes through and the effects on its way to the master. MixDome works this out from the sound alone, without reading the host's routing. For about the first second it shows a part as it sounds on its own track and marks it as own (○).</p>
+  <p>A part's details also give its confidence: how far off its level in the mix can be, in dB. It is more when the part lies far under the others, when an effect on its way is not followed closely enough, or when another part sounds nearly the same, such as a double or a second microphone on the same instrument. Then the details name that part: the level of the two together is sure, how it splits between them less so.</p>
+  <p>Put a MixDome Node last on every track you want on the stage, and a MixDome FX Return last on each effect return, such as a reverb or a delay: a Node already marked as a return. On each bus with effects of its own, put a MixDome Bus First at the start and a MixDome Bus Last at the end, on the same channel; a bus without effects needs neither. Put the Stage last on the master, with a Bus First at the start of the master's effects if it has any. MixDome then works out from the sound itself where each part ends up, through every bus, and the top bar says <b>As heard at the Stage</b>, about 1.5 seconds after you hear it. The line at the top of the left panel counts the buses with both ends and the parts drawn as sure, and the line under the top bar says what is missing and where. A bus's button in the list draws the whole bus as one shape, or its parts.</p>
+  <p>Without any Bus First or Bus Last, MixDome compares the parts with the mix the Stage hears, as in projects made for 0.0.2. Put the Stage first on the master then, before any compressor, limiter or tape effect, or first on the premaster bus that has them. To see the parts as heard after that processing, put one more Node last on the master, after everything, and set it to <b>After master</b>: the Stage then carries each part through what the processing does to the mix, a moment late, by the processing's delay (about a third of a second in REAPER after a mastering chain). The top bar names the point the stage shows: as heard, after the master's processing; before the master's processing; or after processing the Stage cannot follow, when a compressor, limiter or tape after the Nodes moves the levels in a way it cannot follow. The figure beside it says how much of the mix the Nodes explain; the rest is sound from no Node, such as a track without one, noise, or a modulated reverb or doubler. A Node on a bus or a group track should then be marked as a bus (click it, then Bus), or the parts that go through it read far too quiet. When MixDome finds a part that other parts explain, it asks whether it is a bus; when it finds a Node that holds the whole mix, whether it is After master.</p>
+  <p>A part is drawn in full only when its numbers are sure. With Bus First and Bus Last, that is when its level in the mix is worked out from the sound to within 1 dB through every bus on its way; with Nodes alone, when it has been measured for a few seconds and holds steady, its level can be off by little, and the Nodes explain nearly all of the mix where it sounds. Each part is judged on its own: something that puts one part in doubt leaves the others as they are. Otherwise it is drawn faint, with a sign for the kind of reason (the key explains each), and its details say why in words; its numbers are still there, marked less sure. A part that becomes sure is drawn in full only once it has stayed sure for 2 s, so that it does not blink. Parts are measuring for a few seconds after the Stage starts or is moved, and with Bus First and Bus Last for about 10 seconds after the window opens. With Nodes alone, after the Stage is moved back before processing it had been placed after, they can stay less sure for about 15 seconds of playing.</p>
   <p>Hearing follows the loudness model of Moore and Glasberg, the one behind ISO 532-2. The height is where the part's own sound sits; what the rest of the mix covers does not move it. Click a part, or point at one, for its loudness in sones (the unit of loudness: 2 sones sound twice as loud as 1), its loudness by octave, and what covers it: by octave, how far it stands over or under the threshold the rest of the mix sets (masking by Moore, Glasberg and Baer), grey where it is under; whether it is heard out; and which parts cover it most. Heard out compares its level with where the average listener stops picking an instrument out of a mix, from a test of 656 listeners (Hake and others 2023): 0 dB is that point, and people differ from it by several dB either way. What goes with the part in the mix, such as its other microphones, its doubles and the buses it goes through, is heard with it, never as covering it; each moment counts as much as the part is loud in it, so a drum is judged at its hits. Until a part is estimated its height and loudness are as on its own track. In Hearing, the part selected or under the mouse also shows a thin upright bar over the middle half of its loudness.</p>
-  <p>Click a part, on the stage or in the list, for its numbers and to rename it, colour it, mark it as a part, a bus or a return, or hide it. A double-click on a name in the list also renames it. The list keeps the host's track order, so a row never moves; Nearest sorts it by level in the mix, as on the stage. These settings are saved with the project, in each part's Node; the host's undo does not undo them.</p>
-  <p>Under Settings, Response sets how fast the parts follow the music. Normal uses the last half second for left, right and width, and the last second for height and level; Fast halves these times and Slow doubles them. Listening sets how loud you listen, which changes what Hearing hears. Hide under leaves out parts that are far under the loudest one, such as noise floors and bleed. Theme chooses the colours: Dark, Light, Pure black or Pure white, or Dark or Light as Windows is set. Language chooses English or Vietnamese, or follows Windows' display language. These settings, the panel, the list's order and the key are kept on this computer, not in the project.</p>
+  <p>Click a part, on the stage or in the list, for its numbers and to rename it, colour it, mark it as a part, a bus or a return, or hide it. A double-click on a name in the list also renames it. The list on the left shows the parts as their sound goes to the mix, each bus with what goes into it, in the host's track order, so a row never moves; Nearest sorts it by level in the mix, as on the stage. These settings are saved with the project, in each part's Node; the host's undo does not undo them. Each row's eye draws the part or not, kept with the project as Hide is, and its round button draws only that row (Solo, while the window is open); neither changes the analysis. Under the list, Colour by, Labels and Show choose what the stage draws; Hold holds the picture still while the analysis goes on; Snapshot A keeps where every part is now, and Compare draws that beside the parts as they are. Each panel hides on its own, to a rail at the window's edge.</p>
+  <p>Under Settings, Response sets how fast the parts follow the music. Normal uses the last half second for left, right and width, and the last second for height and level; Fast halves these times and Slow doubles them. Listening sets how loud you listen, which changes what Hearing hears. Hide under leaves out parts that are far under the loudest one, such as noise floors and bleed. Theme chooses the colours: Dark, Light, Pure black or Pure white, or Dark or Light as Windows is set. Language chooses English or Vietnamese, or follows Windows' display language. These settings, the panels, the list's order, the view's choices and the key are kept on this computer, not in the project.</p>
   <p>MixDome never changes the audio or the mix, and sends nothing over the network.</p>
   <p class="fine">Copyright (C) 2026 VerkCoding. Licensed under the GNU Affero General Public License v3.0 only, with no warranty, and with an additional permission for Microsoft's WebView2 loader (see the README). Source: github.com/VerkCoding/MixDome.</p>
   <p class="fine">Includes three.js r170 (MIT licence, Copyright © 2010-2024 three.js authors), and in the plug-in choc (ISC licence, Tracktion Corporation) with Microsoft's WebView2 loader (Microsoft's own licence).</p>`,
@@ -339,6 +448,14 @@ const vi = {
     (bands ? `: ${bands}. Mức của một phần trong các dải đó có thể bị đọc hơi thấp.` : "."),
   pt_before_tip: "Mỗi phần như trong bản mix của Stage, trước mọi khâu xử lý đứng sau Stage. Nếu sau Stage có compressor, limiter hay tape, " +
     "những gì bạn nghe sẽ khác: đặt một MixDome Node cuối cùng trên master và chọn After master để xem các phần như khi nghe.",
+  pt_stage: "Như khi nghe tại Stage",
+  pt_stage_s: "Tại Stage",
+  pt_stage_tip: (late) => "Mỗi phần như trong bản mix tại chỗ đặt Stage: sau fader và pan của nó, sau các bus, và sau xử lý master cho tới Stage. " +
+    `Được tính ra từ chính âm thanh và hiện trễ ${late} s so với khi nghe. Hãy để Stage cuối cùng trên master, trước plug-in reference hay chỉnh phòng nếu có.`,
+  sure_whole: (n, of) => `${n}/${of} phần chắc chắn`,
+  sure_brief: (n, of) => `${n}/${of} chắc chắn`,
+  sure_chip_tip: "Trong các phần đang nghe, bao nhiêu phần được vẽ là chắc chắn: mức của chúng trong bản mix được tính ra từ chính âm thanh, sai không quá 1 dB. Các phần còn lại được vẽ mờ, và chi tiết của chúng nói lý do.",
+  following_tip: "Đang đo: phép phân tích còn đang theo các phần này tới Stage, nên chúng được vẽ mờ. Mất khoảng 10 s sau khi mở cửa sổ hoặc sau khi một phần bắt đầu.",
   expl_measuring: "Node giải thích được: đang đo",
   expl_measuring_s: "Đang đo",
   expl_whole: (pct) => `Node giải thích được ${pct} %`,
@@ -359,8 +476,6 @@ const vi = {
   vfront_tip: "Nhìn từ sau lưng người nghe: trái sang phải và thấp lên cao",
   settings: "Cài đặt",
   settings_tip: "Cài đặt: Độ bám, Mức nghe, Ẩn dưới, Giao diện và Ngôn ngữ",
-  list: "Danh sách",
-  list_tip: "Danh sách: bảng bên phải, phần đang chọn và danh sách các phần",
   about: "Giới thiệu",
   about_tip: "Giới thiệu: sân khấu cho thấy gì, và giấy phép",
 
@@ -370,20 +485,42 @@ const vi = {
   hide: "Ẩn",
   show: "Hiện",
   notice_hide_tip: "Ẩn thông báo này cho tới khi nó xảy ra lần nữa",
-  n_proc_line: "Khâu xử lý sau các Node đổi mức theo cách Stage không theo được: các phần được vẽ mờ.",
-  n_nonode_line: "Phần lớn bản mix không đến từ Node nào: các phần được vẽ mờ.",
+  n_proc_line: "Khâu xử lý sau các Node đổi mức theo cách Stage không theo được: các phần bị nó đổi mức được vẽ mờ.",
+  n_nonode_line: "Phần lớn bản mix không đến từ Node nào: các phần bị nó ảnh hưởng được vẽ mờ.",
   n_low_line: (pct) => `Các Node chỉ giải thích được ${pct} % bản mix.`,
   n_nonode: "Phần lớn bản mix không đến từ Node nào: một track không có Node, tiếng ồn, hoặc một hiệu ứng thay đổi theo thời gian, như reverb có điều biến hay doubler. " +
-    "Các phần được vẽ mờ, là chưa chắc. Hãy đặt một Node cuối cùng trên mỗi track bạn muốn có trên sân khấu.",
+    "Những phần mà nó làm cho mức khó xác định được vẽ mờ, là chưa chắc. Hãy đặt một Node cuối cùng trên mỗi track bạn muốn có trên sân khấu.",
   n_low: (pct) => `Các Node chỉ giải thích được ${pct} % bản mix. Phần còn lại là âm thanh không thuộc Node nào: một track không có Node, tiếng ồn, ` +
     "hoặc một hiệu ứng thay đổi theo thời gian, như reverb có điều biến hay doubler. Hãy đặt một Node cuối cùng trên mỗi track bạn muốn có trên sân khấu. " +
     "Những phần phép phân tích chưa khớp được cũng làm con số thấp đi một lúc sau khi chúng bắt đầu: hai phần nghe gần giống nhau bắt đầu cùng lúc có thể mất 20 s hoặc hơn.",
   proc_tap: "Khâu xử lý sau các Node và trước Stage đổi mức của các phần theo cách Stage không theo được, như compressor hay xử lý động khác " +
-    "trên một bus đứng sau các Node của nó. Một return reverb hay delay không có Node cũng có thể trông như vậy. Các phần được vẽ mờ, là chưa chắc. " +
-    "Khâu xử lý của chính master thì vẫn được theo, qua Node đặt là After master. Nếu một return chưa có Node, hãy đặt một Node cuối cùng trên nó và đánh dấu là Return.",
+    "trên một bus đứng sau các Node của nó. Một return reverb hay delay không có Node cũng có thể trông như vậy. Các phần bị nó đổi mức quá nhiều được vẽ mờ, là chưa chắc. " +
+    "Khâu xử lý của chính master thì vẫn được theo, qua Node đặt là After master. Trên một bus, hãy đặt một MixDome Bus First ở đầu và một MixDome Bus Last ở cuối. Nếu một return chưa có Node, hãy đặt một MixDome FX Return cuối cùng trên nó.",
   proc_notap: "Khâu xử lý sau các Node đổi mức của các phần theo cách Stage không theo được, như compressor, limiter hay tape sau chúng, trên master hoặc trên một bus. " +
-    "Một return reverb hay delay không có Node cũng có thể trông như vậy. Các phần được vẽ mờ, là chưa chắc. Nếu nó nằm trên master, hãy đặt Stage đầu tiên trên master, " +
-    "trước nó, và một Node cuối cùng trên master đặt là After master: khi đó các phần được cho thấy như khi nghe sau nó. Nếu một return chưa có Node, hãy đặt một Node cuối cùng trên nó và đánh dấu là Return.",
+    "Một return reverb hay delay không có Node cũng có thể trông như vậy. Các phần bị nó đổi mức quá nhiều được vẽ mờ, là chưa chắc. Nếu nó nằm trên master, hãy đặt Stage đầu tiên trên master, " +
+    "trước nó, và một Node cuối cùng trên master đặt là After master: khi đó các phần được cho thấy như khi nghe sau nó. Hoặc đặt một MixDome Bus First ở đầu bus hay master có nó, một MixDome Bus Last ở cuối bus, và Stage cuối cùng trên master. Nếu một return chưa có Node, hãy đặt một MixDome FX Return cuối cùng trên nó.",
+  // những gì còn thiếu ở một bus: dòng ngắn, cả thông báo, và trong hàng của nó. master: chính bản mix
+  bl_nolast: (bus) => `${bus} chưa có Bus Last.`,
+  bl_nofirst: (bus) => `${bus} chưa có Bus First.`,
+  bl_lost: (bus) => `Không tìm thấy ${bus} tại Stage.`,
+  bl_open: (bus, master) => (master ? "Bản mix có nhiều hơn các phần của nó cộng lại." : `${bus} có nhiều hơn các phần của nó cộng lại.`),
+  bl_moves: (bus) => `${bus} làm âm thanh trôi theo thời gian.`,
+  bn_nolast: (bus) => `${bus} có Bus First mà chưa có Bus Last. Hãy đặt một MixDome Bus Last trên cùng kênh đó, sau mọi hiệu ứng khác. Cho tới lúc đó, các phần đi qua nó là chưa chắc.`,
+  bn_nofirst: (bus) => `${bus} có Bus Last mà chưa có Bus First, nên cả bus được coi là một phần. Hãy đặt một MixDome Bus First trên cùng kênh đó, trước mọi hiệu ứng khác.`,
+  bn_lost: (bus) => `Không tìm thấy ${bus} tại Stage: âm thanh nó gửi đi không có trong bus nào khác, cũng không có trong những gì Stage nghe. Có thể nó đi ra một ngõ khác, ` +
+    "hoặc đi qua một kênh có hiệu ứng mà chưa có Bus First và Bus Last.",
+  bn_open: (bus, master) => (master
+    ? "Bản mix có nhiều hơn các phần của nó cộng lại. Có thể một track hoặc một return đi vào master mà chưa có Node: hãy đặt một Node cuối cùng trên track, hoặc một MixDome FX Return cuối cùng trên return. Cũng có thể master có hiệu ứng trước Stage: hãy đặt một MixDome Bus First trên master, trước các hiệu ứng đó. Hoặc một phần tới master bằng thêm một đường nữa, chẳng hạn một send: hiện chưa tách riêng được trường hợp này."
+    : `${bus} có nhiều hơn các phần của nó cộng lại: một track hoặc một return đi vào nó mà chưa có Node, hoặc một phần tới nó bằng thêm một đường nữa, chẳng hạn một send. Hãy đặt một Node cuối cùng trên mỗi track, một FX Return cuối cùng trên mỗi return, và một Bus First cùng một Bus Last trên mỗi bus có hiệu ứng.`),
+  bn_moves: (bus) => `${bus} có một hiệu ứng làm âm thanh trôi theo thời gian hoặc quét bộ lọc, như wow và flutter của tape, vibrato, độ trôi hay auto-filter. Không theo được đủ sát các phần đi qua nó, nên chúng được vẽ mờ. Độ trễ trôi không làm đổi mức của các phần: hãy tạm bypass hiệu ứng đó khi đọc Stage, rồi bật lại sau. Bộ lọc quét thì có làm đổi mức, nên khi nó chạy các phần vẫn mờ.`,
+  bi_nolast: "chưa có Bus Last",
+  bi_nofirst: "chưa có Bus First",
+  bi_lost: "không tìm thấy tại Stage",
+  bi_open: "nhiều hơn các phần",
+  bi_moves: "làm âm trôi theo thời gian",
+  n_and_more: (n) => ` Và ${n} điều nữa.`,
+  the_master: "master",
+  bus_n: (n) => `Bus ${n}`,
   line_rendering: "Sân khấu sẽ trở lại khi host phát tiếp.",
   line_ownclock: "Host đang phát ở tốc độ khác: không căn được bản mix, các phần được cho thấy như trên track riêng.",
   line_mix: (asHeard, where, width, hearing, centre) => `Bản mix${asHeard ? " khi nghe" : ""}: ${where}, rộng ${width} %, tâm ${hearing ? "nghe" : "phổ"} ${centre}`,
@@ -435,9 +572,76 @@ const vi = {
   key2: "Kéo dãn ngang: một phần rộng.",
   key3: "Viền: một bus hoặc một return.",
   key4: "Mờ: chưa chắc, hoặc còn đang đo. Chi tiết của nó nói lý do.",
-  key_height_hearing: "Độ cao: nơi bạn nghe thấy nó. Tai bạn ở 3 kHz.",
-  key_height_signal: "Độ cao: tâm phổ. Tai bạn ở 3 kHz.",
-  g_ear: "3 kHz, tầm tai",
+  key_height_hearing: "Độ cao: nơi bạn nghe thấy nó. Tai bạn ở 2 kHz; dải sáng, 1 đến 3,5 kHz, là nơi tai chú ý nhất.",
+  key_height_signal: "Độ cao: tâm phổ của nó. Tai bạn ở 2 kHz; dải sáng, 1 đến 3,5 kHz, là nơi tai chú ý nhất.",
+  g_ear: "2 kHz, tầm tai",
+  g_band: "1 đến 3,5 kHz, nơi tai chú ý nhất",
+  key_ruler: "Thang ở mép trái sân khấu: độ cao đọc tại khoảng cách của hai loa.",
+  key_why: "Mờ, và vì sao",
+  key_setup: "Cách đặt: thiếu Bus First hoặc Bus Last, hoặc âm thanh đi tới chỗ MixDome không theo được.",
+  key_effect: "Hiệu ứng: tác động của một bus hay của master lên nó lúc này chưa theo được đủ sát.",
+  key_settle: "Đang đo: vẫn đang được đo, hoặc mới chắc chắn chưa tới 2 s.",
+  key_overlap: "Chồng lấn: một phần khác nghe quá giống nó, không tách được mức của hai phần.",
+  key_what: "Nó là gì",
+  key_return: "Một return.",
+  key_bus: "Một bus.",
+  key_ask: "MixDome hỏi nó là gì: bấm vào nó.",
+  key_own: "Riêng: như trên track của nó, chưa tính từ bản mix.",
+  key_anti: "Ngược pha: kênh trái và phải triệt nhau khi nghe mono.",
+  key_silent: "Đang im lặng.",
+  parts: "Phần",
+  parts_tip: "Phần và bus: bảng bên trái, danh sách và những gì sân khấu vẽ",
+  parts_title: "Phần và bus",
+  parts_aria: "Phần và bus",
+  details: "Chi tiết",
+  details_tip: "Chi tiết: bảng bên phải, các con số của phần đang chọn và chú giải",
+  hide_panel_tip: "Ẩn bảng này",
+  show_panel_tip: "Hiện bảng này",
+  setup_buses: "bus đủ hai đầu",
+  setup_sure: "phần chắc chắn",
+  setup_none: "Chưa nghe thấy gì",
+  sure_short: "chắc",
+  col_ctl_tip: "Theo dõi: vẽ nó hay không. Chỉ xem: chỉ vẽ nó. Cả hai không đổi phép phân tích",
+  follow_on_tip: "Đang vẽ: bấm để thôi vẽ nó (lưu cùng dự án; phép phân tích vẫn chạy)",
+  follow_off_tip: "Không vẽ: bấm để vẽ lại",
+  solo_tip: "Chỉ xem: chỉ vẽ các hàng được chọn xem (khi cửa sổ này còn mở; phép phân tích vẫn chạy)",
+  solo_bus_tip: "Chỉ xem: chỉ vẽ bus này và những gì đi qua nó, cùng các hàng chỉ xem khác",
+  solo_clear_tip: "Bỏ mọi chỉ xem",
+  solo_none_tip: "Không có hàng nào chỉ xem",
+  view_aria: "Những gì sân khấu vẽ",
+  v_colour: "Tô màu",
+  c_own: "Riêng",
+  c_own_tip: "Mỗi phần theo màu riêng của nó",
+  c_bus: "Bus",
+  c_bus_tip: "Mỗi phần theo màu của bus nó đi vào; phần đi thẳng vào master màu xám",
+  c_sure: "Chắc",
+  c_sure_tip: "Phần chắc chắn một màu, phần mờ một màu khác, phần còn đang đo màu xám",
+  c_reason: "Lý do",
+  c_reason_tip: "Phần mờ theo màu lý do của nó, như ký hiệu và chú giải; phần chắc chắn một màu",
+  v_labels: "Nhãn",
+  lb_all: "Tất cả",
+  lb_all_tip: "Tên của mọi phần",
+  lb_loud: "Phần to",
+  lb_loud_tip: "Tên các phần trong khoảng 12 dB so với phần to nhất; các phần khác chỉ giữ ký hiệu",
+  lb_sel: "Đang chọn",
+  lb_sel_tip: "Chỉ tên phần đang chọn và phần đang trỏ chuột; các phần khác chỉ giữ ký hiệu",
+  v_show: "Hiện",
+  sh_all: "Tất cả",
+  sh_all_tip: "Mọi phần đang nghe thấy",
+  sh_sure: "Chỉ phần chắc",
+  sh_sure_tip: "Chỉ các phần được vẽ chắc chắn; các phần khác vẫn được phân tích và có trong danh sách",
+  hold: "Giữ hình",
+  hold_tip: "Giữ hình đứng yên; phép phân tích vẫn chạy, và hình bắt kịp khi thả ra",
+  held: "Đang giữ hình",
+  snap: "Chụp A",
+  snap_tip: "Giữ vị trí hiện tại của mọi phần làm A, khi cửa sổ này còn mở, để so sánh về sau",
+  snap_again_tip: (time) => `A được chụp lúc ${time}. Bấm để chụp lại bây giờ`,
+  compare: "So sánh",
+  compare_tip: "Vẽ A cạnh các phần như hiện tại: một đường viền ở chỗ mỗi phần từng đứng, một đường nối tới chỗ nó đang đứng",
+  why_hold: "mới chắc chắn chưa tới 2 s: được vẽ mờ cho tới khi giữ chắc chắn liền 2 s, để nó không nhấp nháy",
+  d_mix_state: "chưa chọn phần nào",
+  d_hint_mix: "Các con số của chính bản mix khi chưa chọn phần nào. Bấm vào một phần trên sân khấu hoặc trong danh sách để xem các con số của nó, và để đặt tên, đổi màu, đánh dấu là bus hay return, hoặc ẩn nó.",
+  since_a: (az, db, then, now) => `So với A: ${az === null ? "không dịch ngang" : `dịch ${az}`}, ${db} dB, độ cao lúc đó ${then}, bây giờ ${now}.`,
   g_you: "bạn",
   g_mix: "0 dB, bản mix",
 
@@ -453,22 +657,34 @@ const vi = {
   mk_silent: "im lặng",
   mk_antiphase: "ngược pha",
   mk_ownclock: "đồng hồ riêng",
+  mk_whole: "bus",
+  mk_nofirst: "chưa có Bus First",
+  why_whole: "cả một bus được vẽ thành một hình: những gì đi vào nó không được vẽ. Nút của nó trong danh sách sẽ vẽ lại các phần",
+  why_nofirst: "bus này có Bus Last mà chưa có Bus First, nên cả bus được coi là một phần",
+  why_following: "phép phân tích còn đang theo âm thanh của nó tới Stage. Mất khoảng 10 s sau khi mở cửa sổ, sau khi nó bắt đầu, hoặc sau khi bản mix được chỉnh",
+  why_nolast: (bus) => `nó đi qua ${bus}, nơi chưa có Bus Last: không biết ở đó nó bị xử lý ra sao`,
+  why_busstart: (bus, master) => (master ? "bản mix có âm thanh mà các phần của nó cộng lại không ra, hoặc master có hiệu ứng trước Stage mà chưa có Bus First"
+    : `nó đi vào ${bus}, nơi còn có âm thanh mà các phần của nó cộng lại không ra`) + ". Phép phân tích có thể nhầm một phần âm thanh đó là của phần này",
+  why_noplace: (bus) => (bus ? `âm thanh ${bus} gửi đi` : "âm thanh của nó") + " không có trong bus nào, cũng không có trong những gì Stage nghe: nó đi ra một ngõ khác, đi qua một kênh có hiệu ứng mà chưa có Bus First và Bus Last, hoặc đi vào một bus cùng với một track chưa có Node",
+  why_twice: (bus) => (bus ? `âm thanh ${bus} gửi đi` : "âm thanh của nó") + " đi vào nhiều bus cùng lúc, như khi có send hoặc bus song song: không biết mỗi đường đưa bao nhiêu của nó vào bản mix",
+  why_busend: (bus) => `nó đi qua ${bus}, và lúc này chưa theo đủ sát những gì các hiệu ứng ở đó làm với nó (chúng thêm âm thanh của riêng chúng, như reverb hay chorus, thay đổi nhanh, như phaser hay một compressor đa dải làm việc mạnh, hoặc làm âm trôi nhanh và sâu hơn mức theo được, như tape với wow và flutter rất mạnh)`,
+  why_busmoves: (bus) => `nó đi qua ${bus}, nơi một hiệu ứng làm âm thanh trôi theo thời gian hoặc quét bộ lọc (wow và flutter của tape, vibrato, độ trôi, auto-filter), và chưa theo được đủ sát những gì nó làm`,
+  why_behind: "không kịp tính phần này: máy đang bận, hoặc dự án rất lớn",
   why_bus: "đánh dấu là bus: nó mang các phần khác, vẽ bằng viền",
   why_return: "đánh dấu là return (đường trả về của một hiệu ứng): vẽ bằng viền",
   why_after: "đặt là sau xử lý master: bản mix khi nghe, không phải một phần, nên không được vẽ",
   why_mixq: "nó chứa cả bản mix, như một Node cuối cùng trên master. Bấm vào nó để cho biết nó là gì",
   why_busq: "các phần khác giải thích được toàn bộ nó: có vẻ nó mang các phần đó. Bấm vào nó để cho biết nó là gì",
   why_own: "chưa được ước lượng: vẽ mờ, như khi nghe trên track riêng, trước fader và pan",
-  why_measuring: "phép phân tích còn đang chốt phần này (nó vừa bắt đầu, Node sau xử lý master vừa xuất hiện, mức của nó đang đổi, " +
-    "hoặc trong vài giây vừa qua bản mix có dấu hiệu của khâu xử lý Stage không theo được): vẽ mờ cho tới khi mức của nó giữ trong khoảng 0,5 dB suốt 2 s",
-  why_processing: "khâu xử lý sau các Node đổi mức của các phần theo cách Stage không theo được, như compressor, limiter hay tape sau chúng; " +
+  why_measuring: "phép phân tích còn đang chốt phần này (nó vừa bắt đầu, Node sau xử lý master vừa xuất hiện, hoặc mức của nó đang đổi): " +
+    "vẽ mờ cho tới khi mức của nó giữ trong khoảng 0,5 dB suốt 2 s",
+  why_processing: "khâu xử lý sau các Node đổi mức của nó theo cách Stage không theo đủ sát, như compressor, limiter hay tape sau chúng; " +
     "một return reverb hay delay không có Node cũng có thể trông như vậy",
   why_nonode: "phần lớn bản mix không đến từ Node nào, và phép phân tích có thể nhầm một phần trong đó là của phần này",
-  why_unfollowed: "bản mix có những thay đổi mức hoặc âm thanh mà Stage không theo được",
-  why_shared: "một phần khác nghe gần như giống hệt, nên các con số của nó dựa vào cách một bản mix thường được làm nhiều hơn là vào âm thanh",
-  why_unexplained: "các Node giải thích được dưới 95 % bản mix ở chỗ nó vang lên (ô Giải thích được, ở trên): ở đó có âm thanh không thuộc Node nào, " +
+  why_unfollowed: "những gì bản mix làm với nó chưa được theo đủ sát: mức của nó có thể sai nhiều hơn mức cho phép của một phần chắc chắn",
+  why_shared: "bản mix chưa cho tách đủ rõ mức của nó khỏi các phần khác: có phần nghe gần như giống hệt, hoặc nó nằm thấp hơn chúng nhiều",
+  why_unexplained: "các Node giải thích được dưới 99,5 % bản mix ở chỗ nó vang lên (ô Giải thích được, ở trên): ở đó có âm thanh không thuộc Node nào, " +
     "hoặc phép phân tích chưa khớp được nó, như khi hai phần nghe gần giống nhau bắt đầu cùng lúc",
-  why_quiet: "phần lớn nó nằm ở chỗ phần còn lại của bản mix to hơn nhiều, nên mức của nó ở đó khó đọc chính xác",
   why_silent: "lúc này không nghe thấy gì từ nó: nó lùi ra sau và mờ dần",
   why_antiphase: "kênh trái và phải của nó ngược pha: nghe rộng hơn cả hai loa, và triệt tiêu nhau khi nghe mono",
   why_ownclock: "vị trí phát của host không đi theo âm thanh (tốc độ phát khác 1): nó tự đếm, và không được dùng để căn với bản mix",
@@ -494,6 +710,7 @@ const vi = {
   ask_after: "Phần này chứa cả bản mix, như một Node cuối cùng trên master. Nó có nằm sau xử lý master không? Cho tới khi bạn trả lời, nó được để ngoài phép ước lượng.",
   ask_after_after_tip: "Nó nằm cuối cùng trên master, sau mọi compressor, limiter hay tape: khi đó sân khấu cho thấy các phần như khi nghe sau nó",
   ask_bus: "Phần này trông như một bus: các phần khác giải thích được toàn bộ nó. Cho tới khi bạn trả lời, nó được để ngoài phép ước lượng.",
+  ask_bus_sound: "Phần này trông như một bus: các phần khác giải thích được toàn bộ nó. Nếu đúng vậy, hãy đánh dấu nó là bus, hoặc gỡ Node ra: âm thanh bị tính hai lần làm các phần của nó kém chắc hơn.",
   ask_bus_tip: "Đánh dấu là bus: nó mang các phần khác",
   ask_mark_bus: "Đánh dấu là bus",
   ask_part: "Đây là một phần",
@@ -516,8 +733,8 @@ const vi = {
   f_out: "Nghe tách",
   heardout_tip: "Mức của nó cao hơn bao nhiêu so với điểm mà người nghe trung bình không còn nhận ra một nhạc cụ trong bản mix",
   f_conf: "Độ tin cậy",
-  sure_tip: "Các con số của nó dựa trên chính bản mix đến đâu. Thấp hơn khi một phần khác nghe gần như giống hệt, hoặc khi ít âm thanh của nó tới được bản mix: " +
-    "khi đó phép phân tích dựa vào cách một bản mix thường được làm (một fader, một pan và cùng một chuỗi cho mọi phần) hơn là vào âm thanh.",
+  sure_tip: "Mức của nó trong bản mix có thể sai tới bao nhiêu, theo những gì phép phân tích đọc được từ âm thanh. Lớn hơn khi một phần khác nghe gần như giống hệt, " +
+    "khi nó nằm thấp hơn các phần khác nhiều, hoặc khi có gì đó sau các Node đổi mức của nó. Không có số: chưa đo xong, hoặc sai quá xa để đọc.",
   f_expl: "Giải thích được",
   expl_tip: "Các Node giải thích được bao nhiêu phần trăm bản mix ở chỗ phần này vang lên",
   never: "không bao giờ",
@@ -534,8 +751,10 @@ const vi = {
     after: "Độ to ở mức của nó khi nghe, sau xử lý master",
     after_less: "Độ to ở mức của nó khi nghe, sau xử lý master, chưa chắc",
     before: "Độ to ở mức của nó tại Stage, trước xử lý master",
+    stage: "Độ to ở mức của nó tại Stage",
   }[where]) + `${fading ? ", lúc nghe lần cuối" : ""}, ở mức nghe ${listen}. Một nửa độ to nằm giữa ${lo} và ${hi}.` +
     (hint ? " Nếu sau Stage có limiter hay khâu tăng mức khác, hãy đặt Mức nghe theo độ to bạn nghe bản mix." : ""),
+  cover_whole: "Những gì che nó chỉ được tính cho từng phần, không cho cả một bus.",
   cover_noplace: "Không tính được những gì che nó: các khung của nó không khớp với của bản mix.",
   cover_working: "Đang tính những gì che nó (khoảng một giây âm thanh của nó).",
   out_never: "Phần còn lại của bản mix che toàn bộ nó, ở mọi mức gần với mức của nó.",
@@ -556,8 +775,9 @@ const vi = {
   after_other: (name) => `Đặt là sau xử lý master, nhưng không được dùng: ${name} đang được dùng. Chỉ một Node được dùng như vậy.`,
   after_notyet: "Đặt là sau xử lý master, chưa được dùng: nó được dùng khi đã nghe thấy cùng bản mix. Nó phải nằm cuối cùng trên master, sau mọi compressor, limiter hay tape.",
   inmix_est: (where) => "Trong bản mix: sau fader, pan và độ rộng của nó, các bus nó đi qua và các hiệu ứng trên đường tới master" +
-    (where === "after" ? ", và khâu xử lý master: như khi nghe" : where === "after_less" ? ", và khâu xử lý master: như khi nghe, chưa chắc" : ", trước xử lý master") +
+    (where === "after" ? ", và khâu xử lý master: như khi nghe" : where === "after_less" ? ", và khâu xử lý master: như khi nghe, chưa chắc" : where === "stage" ? ", cho tới Stage" : ", trước xử lý master") +
     ", theo ước lượng từ bản mix.",
+  inmix_sound: (path, late) => `Trong bản mix: được tính ra từ chính âm thanh, sau fader và pan của nó${path.length ? `, rồi qua ${path.join(", ")}` : ""}. Hiện trễ ${late} s so với khi nghe.`,
   inmix_bus: "Một bus: vẽ như khi nghe trên track riêng của nó (phép ước lượng bỏ qua các bus).",
   inmix_ask: "Riêng: như khi nghe trên track riêng của nó, cho tới khi bạn cho biết nó là gì (ở trên).",
   inmix_own: "Riêng: chưa được ước lượng, nên được vẽ như khi nghe trên track riêng, trước fader và pan.",
@@ -568,26 +788,22 @@ const vi = {
   // danh sách
   list_aria: "Các phần",
   order: "Thứ tự",
-  order_track: "Track",
-  order_track_tip: "Theo thứ tự track của host: một hàng không bao giờ nhảy chỗ",
+  order_track: "Cây bus",
+  order_track_tip: "Theo bus, như âm thanh đi tới bản mix, các hàng của mỗi bus theo thứ tự track của host: một hàng không bao giờ nhảy chỗ",
   order_level: "Gần nhất",
   order_level_tip: "Gần nhất trước: theo mức trong bản mix, như trên sân khấu, xếp lại mỗi giây",
-  col_num_track_tip: "Số thứ tự của track trong host",
-  col_num_level_tip: "Gần nhất trước, theo mức trong bản mix",
   col_part: "Phần",
   col_part_tip: "Phần (Node của nó), theo màu của nó trên sân khấu",
-  col_lr: "L/R",
-  col_lr_tip: "Trái hay phải: lệch về một loa bao xa. 100 % là ngay tại loa; hơn nữa là vượt ra ngoài loa",
   col_level: "Mức",
   col_level_tip: "Mức trong bản mix: phần đó so với cả bản mix, tính bằng dB (to hơn là gần hơn). Thanh chạy từ -40 dB đến 0 dB",
-  col_centre: "Tâm",
-  col_centre_hearing_tip: "Tâm nghe: nơi tai nghe thấy nó, tâm độ to của nó ở mức của nó trong bản mix, và vì thế nó được vẽ cao đến đâu",
-  col_centre_signal_tip: "Tâm phổ: nơi âm thanh của nó nằm theo tần số, và vì thế nó được vẽ cao đến đâu",
-  col_width: "Rộng",
-  col_width_tip: "Rộng đến đâu: 0 % là một điểm, 100 % là từ loa này sang loa kia",
   mix_row: "Bản mix",
   mix_row_heard: "Bản mix khi nghe",
   mix_row_tip: "Cả bản mix tại Stage, trước mọi khâu xử lý sau nó, để so sánh: các mức bên dưới là so với nó",
+  mix_row_stage_tip: "Cả bản mix như Stage nghe, để so sánh: các mức bên dưới là so với nó",
+  bus_inside: (n) => `${n} phần bên trong`,
+  bus_working: "đang tính",
+  fold_tip: "Vẽ bus này thành một hình",
+  unfold_tip: "Vẽ những gì có trong bus này",
   mix_row_heard_tip: "Cả bản mix khi nghe, sau xử lý master, để so sánh: các mức bên dưới là so với nó",
   head_buses: "Bus và return: chúng mang các phần khác",
   head_after: "Sau xử lý master: bản mix khi nghe, mức của nó so với bản mix tại Stage",
@@ -608,17 +824,18 @@ const vi = {
   <p>MixDome vẽ chỗ mỗi phần trong bản mix của bạn đang đứng, trong lúc bản mix phát. Mỗi track có MixDome Node là một hình trên sân khấu:</p>
   <ul>
     <li><b>Trái hay phải</b>: nơi bạn nghe thấy nó. Hai loa đứng ở 30° mỗi bên.</li>
-    <li><b>Thấp hay cao</b>: từ 20 Hz ở sàn tới 20 kHz ở đỉnh, theo nút chuyển trên thanh trên cùng. <b>Thính giác</b>, lựa chọn mặc định: nơi tai bạn nghe thấy phần đó, tâm độ to của nó ở mức của nó trong bản mix, sau độ nhạy của tai với từng tần số và cách âm thanh lan trong tai. <b>Tín hiệu</b>: tâm phổ của nó, điểm giữa công suất theo tần số. Tai bạn và tweeter của hai loa ở 3 kHz, nơi tai nhạy nhất.</li>
+    <li><b>Thấp hay cao</b>: từ 20 Hz ở sàn tới 20 kHz ở đỉnh, theo nút chuyển trên thanh trên cùng. <b>Thính giác</b>, lựa chọn mặc định: nơi tai bạn nghe thấy phần đó, tâm độ to của nó ở mức của nó trong bản mix, sau độ nhạy của tai với từng tần số và cách âm thanh lan trong tai. <b>Tín hiệu</b>: tâm phổ của nó, điểm giữa công suất theo tần số. Độ cao chạy theo thang của chính các bộ lọc trong tai (thang ERB), nên khoảng giữa, nơi phần lớn bản mix được nghe thấy, chiếm phần lớn bức tường. Tai bạn và tweeter của hai loa ở 2 kHz, và dải sáng từ 1 đến 3,5 kHz là nơi tai chú ý nhất. Thang ở mép trái sân khấu đọc độ cao tại khoảng cách của hai loa.</li>
     <li><b>Gần và to</b>: mức của nó so với cả bản mix. Các vòng trên sàn đánh dấu 0, −10, −20 và −30 dB. Phần nhỏ hơn cũng được vẽ mờ hơn.</li>
     <li><b>Kéo dãn ngang</b>: rộng, khi kênh trái và kênh phải của nó ít điểm chung.</li>
   </ul>
-  <p>Mỗi phần được vẽ ở chỗ bản mix đặt nó: sau fader, pan và độ rộng của nó, các bus nó đi qua và các hiệu ứng trên đường tới master, như EQ hay bộ mở rộng stereo. MixDome tính ra điều này bằng cách so các phần với bản mix, không đọc routing của host. Trong khoảng giây đầu, nó vẽ một phần như khi nghe trên track riêng và đánh dấu "riêng". Con số trên thanh trên cùng cho biết các Node giải thích được bao nhiêu phần trăm bản mix; phần còn lại là âm thanh không thuộc Node nào, như một track không có Node, tiếng ồn, hay reverb có điều biến hoặc doubler.</p>
-  <p>Chi tiết của một phần còn cho biết độ tin cậy: các con số của nó dựa trên chính bản mix đến đâu. Độ tin cậy thấp hơn khi ít âm thanh của phần đó tới được bản mix, hoặc khi một phần khác nghe gần như giống hệt, như một bản double hay micro thứ hai trên cùng nhạc cụ. Khi đó chi tiết nêu tên phần kia: mức của hai phần cộng lại là chắc, còn cách chia mức giữa chúng thì kém chắc hơn.</p>
-  <p>Đặt một Node cuối cùng trên mỗi track bạn muốn có trên sân khấu, và Stage đầu tiên trên master, trước mọi compressor, limiter hay hiệu ứng tape, hoặc đầu tiên trên bus premaster chứa chúng. Để xem các phần như khi nghe sau khâu xử lý đó, đặt thêm một Node cuối cùng trên master, sau mọi thứ, và chọn <b>After master</b>: khi đó Stage đưa mỗi phần đi qua những gì khâu xử lý làm với bản mix. Các phần sẽ hiện trễ một chút, bằng độ trễ của khâu xử lý (khoảng một phần ba giây trong REAPER sau một chuỗi mastering). Thanh trên cùng nêu điểm mà sân khấu đang cho thấy: khi nghe, sau xử lý master; trước xử lý master; hoặc sau khâu xử lý Stage không theo được, khi một compressor, limiter hay tape sau các Node đổi mức theo cách Stage không theo được. Node trên một bus hay group track cần được đánh dấu là bus (bấm vào nó, rồi Bus), nếu không các phần đi qua nó sẽ bị đọc nhỏ hơn nhiều. Khi MixDome thấy một phần mà các phần khác giải thích được, nó hỏi đó có phải bus không; khi thấy một Node chứa cả bản mix, nó hỏi đó có phải After master không.</p>
-  <p>Một phần chỉ được vẽ đậm khi các con số của nó chắc chắn: đã được đo vài giây và giữ ổn định, độ tin cậy cao, các Node giải thích được gần hết bản mix ở chỗ nó vang lên, và không có gì sau các Node đổi mức theo cách Stage không theo được. Nếu không, nó được vẽ mờ và đánh dấu "đang đo" hoặc "chưa chắc", và chi tiết của nó nói lý do; các con số vẫn còn đó, được đánh dấu chưa chắc. Sau khi Stage khởi động hoặc được dời chỗ, các phần ở trạng thái đang đo trong vài giây. Nếu Stage được dời về trước khâu xử lý mà trước đó nó đứng sau, các phần có thể chưa chắc trong khoảng 40 giây phát.</p>
+  <p>Mỗi phần được vẽ ở chỗ bản mix đặt nó: sau fader, pan và độ rộng của nó, các bus nó đi qua và các hiệu ứng trên đường tới master. MixDome tính ra điều này chỉ từ âm thanh, không đọc routing của host. Trong khoảng giây đầu, nó vẽ một phần như khi nghe trên track riêng và đánh dấu là riêng (○).</p>
+  <p>Chi tiết của một phần còn cho biết độ tin cậy: mức của nó trong bản mix có thể sai tới bao nhiêu, tính bằng dB. Con số lớn hơn khi phần đó nằm thấp hơn các phần khác nhiều, khi một hiệu ứng trên đường đi của nó chưa được theo đủ sát, hoặc khi một phần khác nghe gần như giống hệt, như một bản double hay micro thứ hai trên cùng nhạc cụ. Khi đó chi tiết nêu tên phần kia: mức của hai phần cộng lại là chắc, còn cách chia mức giữa chúng thì kém chắc hơn.</p>
+  <p>Đặt một MixDome Node cuối cùng trên mỗi track bạn muốn có trên sân khấu, và một MixDome FX Return cuối cùng trên mỗi return hiệu ứng, như reverb hay delay: đó là một Node đã được đánh dấu sẵn là return. Trên mỗi bus có hiệu ứng riêng, đặt một MixDome Bus First ở đầu và một MixDome Bus Last ở cuối, trên cùng một kênh; bus không có hiệu ứng thì không cần cả hai. Đặt Stage cuối cùng trên master, cùng một Bus First ở đầu các hiệu ứng của master nếu master có hiệu ứng. Khi đó MixDome tính ra từ chính âm thanh xem mỗi phần tới đâu, qua từng bus, và thanh trên cùng ghi <b>Như khi nghe tại Stage</b>, khoảng 1,5 giây sau khi bạn nghe. Dòng ở đầu bảng bên trái đếm số bus đủ hai đầu và số phần được vẽ là chắc chắn, còn dòng dưới thanh trên cùng cho biết còn thiếu gì và ở đâu. Nút của một bus trong danh sách vẽ cả bus thành một hình, hoặc vẽ các phần của nó.</p>
+  <p>Khi không có Bus First hay Bus Last nào, MixDome so các phần với bản mix mà Stage nghe, như các dự án dựng cho 0.0.2. Khi đó hãy đặt Stage đầu tiên trên master, trước mọi compressor, limiter hay hiệu ứng tape, hoặc đầu tiên trên bus premaster chứa chúng. Để xem các phần như khi nghe sau khâu xử lý đó, đặt thêm một Node cuối cùng trên master, sau mọi thứ, và chọn <b>After master</b>: khi đó Stage đưa mỗi phần đi qua những gì khâu xử lý làm với bản mix, trễ một chút, bằng độ trễ của khâu xử lý (khoảng một phần ba giây trong REAPER sau một chuỗi mastering). Thanh trên cùng nêu điểm mà sân khấu đang cho thấy: khi nghe, sau xử lý master; trước xử lý master; hoặc sau khâu xử lý Stage không theo được, khi một compressor, limiter hay tape sau các Node đổi mức theo cách Stage không theo được. Con số bên cạnh cho biết các Node giải thích được bao nhiêu phần trăm bản mix; phần còn lại là âm thanh không thuộc Node nào, như một track không có Node, tiếng ồn, hay reverb có điều biến hoặc doubler. Khi đó Node trên một bus hay group track cần được đánh dấu là bus (bấm vào nó, rồi Bus), nếu không các phần đi qua nó sẽ bị đọc nhỏ hơn nhiều. Khi MixDome thấy một phần mà các phần khác giải thích được, nó hỏi đó có phải bus không; khi thấy một Node chứa cả bản mix, nó hỏi đó có phải After master không.</p>
+  <p>Một phần chỉ được vẽ đậm khi các con số của nó chắc chắn. Khi có Bus First và Bus Last, đó là khi mức của nó trong bản mix được tính ra từ âm thanh, sai không quá 1 dB, qua mọi bus trên đường đi của nó; khi chỉ có Node, đó là khi nó đã được đo vài giây và giữ ổn định, mức của nó chỉ có thể sai rất ít, và các Node giải thích được gần hết bản mix ở chỗ nó vang lên. Mỗi phần được xét riêng: điều làm một phần đáng ngờ không ảnh hưởng tới các phần khác. Nếu không, nó được vẽ mờ, kèm một ký hiệu cho loại lý do (chú giải giải thích từng ký hiệu), và chi tiết của nó nói lý do bằng lời; các con số vẫn còn đó, được đánh dấu chưa chắc. Một phần vừa trở nên chắc chắn chỉ được vẽ đậm khi đã giữ chắc chắn liền 2 s, để nó không nhấp nháy. Các phần ở trạng thái đang đo trong vài giây sau khi Stage khởi động hoặc được dời chỗ, và khi có Bus First và Bus Last thì trong khoảng 10 giây sau khi mở cửa sổ. Khi chỉ có Node, nếu Stage được dời về trước khâu xử lý mà trước đó nó đứng sau, các phần có thể chưa chắc trong khoảng 15 giây phát.</p>
   <p>Thính giác theo mô hình độ to của Moore và Glasberg, mô hình đứng sau ISO 532-2. Độ cao là chỗ âm thanh riêng của phần đó nằm; những gì phần còn lại của bản mix che không làm nó dịch chuyển. Bấm vào một phần, hoặc trỏ vào nó, để xem độ to tính bằng sone (đơn vị độ to: 2 sone nghe to gấp đôi 1 sone), độ to theo từng quãng tám, và những gì che nó: theo từng quãng tám, nó cao hơn hay thấp hơn ngưỡng mà phần còn lại của bản mix đặt ra bao nhiêu (che lấp theo Moore, Glasberg và Baer), màu xám ở chỗ nó nằm dưới ngưỡng; nó có được nghe tách ra không; và những phần nào che nó nhiều nhất. Nghe tách so mức của nó với điểm mà người nghe trung bình không còn nhận ra một nhạc cụ trong bản mix, theo một bài kiểm tra trên 656 người nghe (Hake và cộng sự 2023): 0 dB là điểm đó, và mỗi người lệch khỏi điểm đó vài dB về hai phía. Những gì đi cùng phần đó trong bản mix, như các micro khác của nó, các bản double và các bus nó đi qua, được nghe cùng với nó, không bao giờ tính là che nó; mỗi khoảnh khắc được tính theo độ to của phần đó lúc ấy, nên một tiếng trống được xét ở những cú đánh. Cho tới khi một phần được ước lượng, độ cao và độ to của nó là như trên track riêng. Ở chế độ Thính giác, phần đang chọn hoặc đang được trỏ còn hiện một thanh đứng mảnh phủ nửa giữa độ to của nó.</p>
-  <p>Bấm vào một phần, trên sân khấu hoặc trong danh sách, để xem các con số và để đổi tên, đổi màu, đánh dấu là phần, bus hay return, hoặc ẩn nó. Bấm đúp vào một tên trong danh sách cũng đổi được tên. Danh sách giữ thứ tự track của host, nên một hàng không bao giờ nhảy chỗ; Gần nhất xếp theo mức trong bản mix, như trên sân khấu. Các thiết lập này được lưu cùng dự án, trong Node của từng phần; lệnh undo của host không hoàn tác chúng.</p>
-  <p>Trong Cài đặt, Độ bám đặt tốc độ các phần theo nhạc. Vừa dùng nửa giây gần nhất cho trái, phải và độ rộng, và một giây gần nhất cho độ cao và mức; Nhanh giảm một nửa các thời gian này, Chậm tăng gấp đôi. Mức nghe đặt độ to bạn nghe, điều làm thay đổi những gì Thính giác nghe thấy. Ẩn dưới bỏ qua các phần nhỏ hơn nhiều so với phần to nhất, như tiếng ồn nền và tiếng lọt micro. Giao diện chọn màu: Tối, Sáng, Thuần Đen hoặc Thuần Trắng, hoặc Tối hay Sáng theo thiết lập của Windows. Ngôn ngữ chọn tiếng Anh hoặc tiếng Việt, hoặc theo ngôn ngữ hiển thị của Windows. Các thiết lập này, bảng bên phải, thứ tự danh sách và chú giải được giữ trên máy tính này, không lưu trong dự án.</p>
+  <p>Bấm vào một phần, trên sân khấu hoặc trong danh sách, để xem các con số và để đổi tên, đổi màu, đánh dấu là phần, bus hay return, hoặc ẩn nó. Bấm đúp vào một tên trong danh sách cũng đổi được tên. Danh sách bên trái cho thấy các phần theo đường âm thanh của chúng tới bản mix, mỗi bus cùng những gì đi vào nó, theo thứ tự track của host, nên một hàng không bao giờ nhảy chỗ; Gần nhất xếp theo mức trong bản mix, như trên sân khấu. Các thiết lập này được lưu cùng dự án, trong Node của từng phần; lệnh undo của host không hoàn tác chúng. Con mắt ở mỗi hàng vẽ phần đó hay không, lưu cùng dự án như nút Ẩn, và nút tròn chỉ vẽ hàng đó (Chỉ xem, khi cửa sổ còn mở); cả hai không đổi phép phân tích. Dưới danh sách, Tô màu, Nhãn và Hiện chọn những gì sân khấu vẽ; Giữ hình giữ hình đứng yên trong khi phép phân tích vẫn chạy; Chụp A giữ vị trí hiện tại của mọi phần, và So sánh vẽ nó cạnh các phần như hiện tại. Mỗi bảng ẩn được riêng, thành một dải hẹp ở mép cửa sổ.</p>
+  <p>Trong Cài đặt, Độ bám đặt tốc độ các phần theo nhạc. Vừa dùng nửa giây gần nhất cho trái, phải và độ rộng, và một giây gần nhất cho độ cao và mức; Nhanh giảm một nửa các thời gian này, Chậm tăng gấp đôi. Mức nghe đặt độ to bạn nghe, điều làm thay đổi những gì Thính giác nghe thấy. Ẩn dưới bỏ qua các phần nhỏ hơn nhiều so với phần to nhất, như tiếng ồn nền và tiếng lọt micro. Giao diện chọn màu: Tối, Sáng, Thuần Đen hoặc Thuần Trắng, hoặc Tối hay Sáng theo thiết lập của Windows. Ngôn ngữ chọn tiếng Anh hoặc tiếng Việt, hoặc theo ngôn ngữ hiển thị của Windows. Các thiết lập này, hai bảng, thứ tự danh sách, các lựa chọn hiển thị và chú giải được giữ trên máy tính này, không lưu trong dự án.</p>
   <p>MixDome không bao giờ thay đổi âm thanh hay bản mix, và không gửi gì qua mạng.</p>
   <p class="fine">Copyright (C) 2026 VerkCoding. Cấp phép theo GNU Affero General Public License v3.0 only, không kèm bảo hành, với một quyền bổ sung cho bộ nạp WebView2 của Microsoft (xem README). Mã nguồn: github.com/VerkCoding/MixDome.</p>
   <p class="fine">Có kèm three.js r170 (giấy phép MIT, Copyright © 2010-2024 three.js authors), và trong plug-in có choc (giấy phép ISC, Tracktion Corporation) cùng bộ nạp WebView2 của Microsoft (giấy phép riêng của Microsoft).</p>`,

@@ -101,6 +101,32 @@ void foldPlain (float* re, float* im, int count, const float* dre, const float* 
     }
 }
 
+void lessPlain (float* a, float* b, const float* x, int len, const float* p, const float* q) noexcept
+{
+    for (int k = 0; k + 1 < len; k += 2)
+    {
+        const float xr = x[k], xi = x[k + 1];
+        a[k] -= p[0] * xr - p[1] * xi;
+        a[k + 1] -= p[0] * xi + p[1] * xr;
+        b[k] -= q[0] * xr - q[1] * xi;
+        b[k + 1] -= q[0] * xi + q[1] * xr;
+    }
+}
+
+void leftPlain (const float* a, const float* b, int len, double* out) noexcept
+{
+    double aa = 0.0, bb = 0.0, ab = 0.0;
+    for (int k = 0; k < len; ++k)
+    {
+        aa += static_cast<double> (a[k]) * a[k];
+        bb += static_cast<double> (b[k]) * b[k];
+        ab += static_cast<double> (a[k]) * b[k];
+    }
+    out[0] = aa;
+    out[1] = bb;
+    out[2] = ab;
+}
+
 #if MIXDOME_GRAM_X86
 
 namespace {
@@ -273,6 +299,16 @@ void foldAvx2 (float* re, float* im, int count, const float* dre, const float* d
     foldPlain (re, im, count, dre, dim, idx, neg, ln, s);
 }
 
+void lessAvx2 (float* a, float* b, const float* x, int len, const float* p, const float* q) noexcept
+{
+    lessPlain (a, b, x, len, p, q);
+}
+
+void leftAvx2 (const float* a, const float* b, int len, double* out) noexcept
+{
+    leftPlain (a, b, len, out);
+}
+
 bool haveSse2 () noexcept
 {
     return false;
@@ -324,6 +360,16 @@ const char* name (HermKernel k) noexcept
 CdotKernel bestCdot () noexcept
 {
     return haveAvx2 () ? &cdotAvx2 : &cdotPlain;
+}
+
+LessKernel bestLess () noexcept
+{
+    return haveAvx2 () ? &lessAvx2 : &lessPlain;
+}
+
+LeftKernel bestLeft () noexcept
+{
+    return haveAvx2 () ? &leftAvx2 : &leftPlain;
 }
 
 DdotKernel bestDdot () noexcept

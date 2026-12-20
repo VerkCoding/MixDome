@@ -123,6 +123,8 @@ void Tap::configure (double sampleRate, uint32_t frameSize, uint32_t firstBin, u
     {
         bandOf_[h].assign (binCount, -1);
         band8_[h].assign (binCount, -1);
+        shape_[h].assign (4 * static_cast<size_t> (binCount), 0.0f);
+        sums_[h].assign (6 * static_cast<size_t> (binCount), 0.0);
         for (uint32_t j = 0; j < binCount; ++j)
         {
             const uint32_t k = firstBin + static_cast<uint32_t> (h) + j * binStep;
@@ -139,6 +141,9 @@ void Tap::configure (double sampleRate, uint32_t frameSize, uint32_t firstBin, u
     cs_.assign (8 * nb, 0.0);
     a_.assign (8 * nb, 0.0);
     c_.assign (8 * nb, 0.0);
+    u_.assign (16 * nb, 0.0);
+    w_.assign (8 * nb, 0.0);
+    k_.assign (8 * nb, 0.0);
     n_.assign (nb, 0);
     binCount_ = binCount;
     reset ();
@@ -151,6 +156,12 @@ void Tap::reset () noexcept
         double* t = t_.data () + 8 * b;
         std::fill (t, t + 8, 0.0);
         t[0] = t[6] = 1.0; // nothing heard yet: the mix as it is
+    }
+    for (int h = 0; h < 2; ++h)
+    {
+        std::fill (sums_[h].begin (), sums_[h].end (), 0.0);
+        for (size_t k = 0; k < shape_[h].size (); ++k)
+            shape_[h][k] = k % 2 == 0 ? 1.0f : 0.0f;
     }
     std::fill (as_.begin (), as_.end (), 0.0);
     std::fill (cs_.begin (), cs_.end (), 0.0);
@@ -194,6 +205,7 @@ void Tap::frame (const float* mix, const float* tap, int half) noexcept
             }
         ++n_[static_cast<size_t> (b)];
     }
+    std::fill (k_.begin (), k_.end (), 0.0);
     for (size_t b = 0; b < static_cast<size_t> (bands_); ++b)
     {
         const M2 A = load (a_.data () + 8 * b), C = load (c_.data () + 8 * b);
@@ -220,13 +232,76 @@ void Tap::frame (const float* mix, const float* tap, int half) noexcept
             K = mul (Cs, inverseWith (As, settings_.slowRidge * ts));
         else
             K.m[0][0] = K.m[1][1] = 1.0;
-        const double lam = settings_.ridge * tr / 2.0;
-        M2 num = C;
         for (int i = 0; i < 2; ++i)
             for (int k = 0; k < 2; ++k)
-                num.m[i][k] += lam * g0 * K.m[i][k];
-        const M2 T = mul (num, inverseWith (A, lam));
-        if (std::isfinite (T.m[0][0].real ()) && std::isfinite (T.m[0][0].imag ()) && std::isfinite (T.m[0][1].real ()) &&
+                K.m[i][k] *= g0;
+        store (K, k_.data () + 8 * b);
+    }
+    // each bin's steady shape, and the frame's sums under it
+    std::fill (u_.begin (), u_.end (), 0.0);
+    std::fill (w_.begin (), w_.end (), 0.0);
+    const double keep = rho_ * rho_; // a bin is in every second frame
+    for (uint32_t j = 0; j < binCount_; ++j)
+    {
+        if (of[j] < 0)
+            continue;
+        const size_t b = static_cast<size_t> (of[j]);
+        const float* x = mix + 4 * j;
+        const float* y = tap + 4 * j;
+        const double* k = k_.data () + 8 * b;
+        const double x00 = static_cast<double> (x[0]) * x[0] + static_cast<double> (x[1]) * x[1];
+        const double x11 = static_cast<double> (x[2]) * x[2] + static_cast<double> (x[3]) * x[3];
+        const double xr = static_cast<double> (x[0]) * x[2] + static_cast<double> (x[1]) * x[3]; // L conj (R)
+        const double xi = static_cast<double> (x[1]) * x[2] - static_cast<double> (x[0]) * x[3];
+        for (size_t i = 0; i < 2; ++i)
+        {
+            const double* m = k + 4 * i;
+            const double zr = m[0] * x[0] - m[1] * x[1] + m[2] * x[2] - m[3] * x[3];
+            const double zi = m[0] * x[1] + m[1] * x[0] + m[2] * x[3] + m[3] * x[2];
+            const double yr = y[2 * i], yi = y[2 * i + 1];
+            double* s = sums_[half].data () + 6 * static_cast<size_t> (j) + 3 * i;
+            float* h = shape_[half].data () + 4 * static_cast<size_t> (j) + 2 * i;
+            s[0] = keep * s[0] + zr * yr + zi * yi;
+            s[1] = keep * s[1] + zr * yi - zi * yr;
+            s[2] = keep * s[2] + zr * zr + zi * zi;
+            if (s[2] > 1e-30)
+            {
+                h[0] = static_cast<float> (s[0] / s[2]);
+                h[1] = static_cast<float> (s[1] / s[2]);
+            }
+            const double p = static_cast<double> (h[0]) * h[0] + static_cast<double> (h[1]) * h[1];
+            double* u = u_.data () + 16 * b + 8 * i;
+            u[0] += p * x00;
+            u[2] += p * xr;
+            u[3] += p * xi;
+            u[4] += p * xr;
+            u[5] -= p * xi;
+            u[6] += p * x11;
+            const double qr = h[0] * yr + h[1] * yi, qi = h[0] * yi - h[1] * yr; // conj (shape) tap
+            double* w = w_.data () + 8 * b + 4 * i;
+            w[0] += qr * x[0] + qi * x[1];
+            w[1] += qi * x[0] - qr * x[1];
+            w[2] += qr * x[2] + qi * x[3];
+            w[3] += qi * x[2] - qr * x[3];
+        }
+    }
+    for (size_t b = 0; b < static_cast<size_t> (bands_); ++b)
+    {
+        const M2 C = load (w_.data () + 8 * b), K = load (k_.data () + 8 * b);
+        M2 T {};
+        bool heard = true;
+        for (int i = 0; i < 2 && heard; ++i)
+        {
+            const M2 A = load (u_.data () + 16 * b + 8 * static_cast<size_t> (i));
+            const double tr = A.m[0][0].real () + A.m[1][1].real ();
+            heard = tr > 0.0; // nothing sounded there: the last transfer stays
+            const double lam = settings_.ridge * tr / 2.0;
+            const M2 inv = inverseWith (A, lam);
+            const Cx n0 = C.m[i][0] + lam * K.m[i][0], n1 = C.m[i][1] + lam * K.m[i][1];
+            T.m[i][0] = n0 * inv.m[0][0] + n1 * inv.m[1][0];
+            T.m[i][1] = n0 * inv.m[0][1] + n1 * inv.m[1][1];
+        }
+        if (heard && std::isfinite (T.m[0][0].real ()) && std::isfinite (T.m[0][0].imag ()) && std::isfinite (T.m[0][1].real ()) &&
             std::isfinite (T.m[0][1].imag ()) && std::isfinite (T.m[1][0].real ()) && std::isfinite (T.m[1][0].imag ()) &&
             std::isfinite (T.m[1][1].real ()) && std::isfinite (T.m[1][1].imag ()))
             store (T, t_.data () + 8 * b);
@@ -255,9 +330,10 @@ void Tap::frame (const float* mix, const float* tap, int half) noexcept
         const M2 T = load (t_.data () + 8 * static_cast<size_t> (b));
         const Cx xb[2] = {Cx (x[0], x[1]), Cx (x[2], x[3])};
         const Cx xa[2] = {Cx (w[0], w[1]), Cx (w[2], w[3])};
+        const float* h = shape_[half].data () + 4 * static_cast<size_t> (j);
         double r = 0.0;
         for (int i = 0; i < 2; ++i)
-            r += std::norm (xa[i] - T.m[i][0] * xb[0] - T.m[i][1] * xb[1]);
+            r += std::norm (xa[i] - Cx (h[2 * i], h[2 * i + 1]) * (T.m[i][0] * xb[0] + T.m[i][1] * xb[1]));
         e[b8] += r * n / (n - 2);
         y[b8] += std::norm (xa[0]) + std::norm (xa[1]);
     }

@@ -9,13 +9,19 @@
 // size, with frames ("active") and without ("idle": no Stage listening), the median of the
 // runs with their lowest and highest.
 //
+// "sound": the copy of the sound a Node keeps while a Stage listens (core/link/sound.h), on its
+// own, disturbed as below; it comes on top of "active". 64 Nodes' sounds are written by turns, so
+// that each block goes to memory no cache holds, as in a project of that size.
+//
 // "disturbed": between blocks the program reads through 256 KB of other memory, as a host's
 // other plug-ins would push the measurer's tables out of the nearest caches; the time of that
 // reading alone is measured and taken off.
 
 #include "core/link/link.h"
 #include "core/link/slot_io.h"
+#include "core/link/sound.h"
 #include "core/measure/measurer.h"
+#include "core/measure/silence.h"
 
 #include <algorithm>
 #include <chrono>
@@ -103,9 +109,10 @@ int main (int argc, char** argv)
 #endif
 
     std::printf ("measure_bench: %.0f s of audio, %d runs each; %% of one core: median (lowest to highest)\n", audioSeconds, runs);
-    std::printf ("%-8s %-6s %-28s %-28s %-28s\n", "rate", "block", "active", "idle", "active, disturbed");
+    std::printf ("%-8s %-6s %-28s %-28s %-28s %-28s %-28s\n", "rate", "block", "active", "idle", "active, disturbed", "sound, disturbed", "silent, both");
 
     const std::vector<uint8_t> other (256 * 1024, 1);
+    const std::vector<float> none (2048, 0.0f);
     // a link of the benchmark's own, and one Node's slot in it
     std::string error;
     const std::shared_ptr<Link> link = Link::open ("Local\\MixDome-bench-" + std::to_string (Os::currentProcessId ()), true, &error);
@@ -128,12 +135,16 @@ int main (int argc, char** argv)
         std::vector<float> l (samples), r (samples);
         makeSignal (sampleRate, l, r);
         Measurer m;
+        std::vector<SoundWriter> sounds (64);
         if (!m.prepare (sampleRate))
             return 1;
+        for (SoundWriter& s : sounds)
+            if (!s.make (sampleRate))
+                return 1;
 
         for (int block : {32, 64, 128, 256, 512, 1024})
         {
-            std::vector<double> active, idle, disturbed;
+            std::vector<double> active, idle, disturbed, kept, silent;
             for (int run = 0; run < runs; ++run)
             {
                 for (int mode = 0; mode < 3; ++mode)
@@ -172,10 +183,37 @@ int main (int argc, char** argv)
                     }
                     (mode == 0 ? active : mode == 1 ? idle : disturbed).push_back (100.0 * spent / audioSeconds);
                 }
+                const double t0 = seconds ();
+                size_t turn = 0;
+                for (size_t i = 0; i < samples; i += static_cast<size_t> (block))
+                {
+                    disturb (other);
+                    sounds[turn++ % sounds.size ()].add (l.data () + i, r.data () + i, static_cast<int32_t> (std::min (static_cast<size_t> (block), samples - i)), static_cast<int64_t> (i), kSoundPlaying);
+                }
+                const double t1 = seconds ();
+                for (size_t i = 0; i < samples; i += static_cast<size_t> (block))
+                    disturb (other);
+                kept.push_back (100.0 * ((t1 - t0) - (seconds () - t1)) / audioSeconds);
+
+                // silence, as the plug-in meets it: told, measured and kept
+                m.reset ();
+                Measurer::Block quiet;
+                quiet.playing = true;
+                const double t2 = seconds ();
+                for (size_t i = 0; i < samples; i += static_cast<size_t> (block))
+                {
+                    const int32_t n = static_cast<int32_t> (std::min (static_cast<size_t> (block), samples - i));
+                    quiet.position = static_cast<int64_t> (i);
+                    quiet.silent = isSilent (none.data (), n) && isSilent (none.data () + n, n);
+                    ring->beat ();
+                    m.process (none.data (), none.data () + n, n, quiet, *ring);
+                    sounds[0].add (none.data (), none.data () + n, n, quiet.position, kSoundPlaying | (quiet.silent ? static_cast<uint32_t> (kSoundSilent) : 0u));
+                }
+                silent.push_back (100.0 * (seconds () - t2) / audioSeconds);
             }
-            const Stat a = stat (active), i = stat (idle), d = stat (disturbed);
-            std::printf ("%-8.0f %-6d %.4f (%.4f to %.4f)   %.4f (%.4f to %.4f)   %.4f (%.4f to %.4f)\n", sampleRate, block, a.median, a.low,
-                         a.high, i.median, i.low, i.high, d.median, d.low, d.high);
+            const Stat a = stat (active), i = stat (idle), d = stat (disturbed), k = stat (kept), z = stat (silent);
+            std::printf ("%-8.0f %-6d %.4f (%.4f to %.4f)   %.4f (%.4f to %.4f)   %.4f (%.4f to %.4f)   %.4f (%.4f to %.4f)   %.4f (%.4f to %.4f)\n", sampleRate, block, a.median, a.low,
+                         a.high, i.median, i.low, i.high, d.median, d.low, d.high, k.median, k.low, k.high, z.median, z.low, z.high);
             std::fflush (stdout);
         }
         if (slot.frameCount.load () == 0)

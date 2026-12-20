@@ -16,9 +16,9 @@ Contributions are licensed under the GNU Affero General Public License v3.0 only
 
 - `core/measure`: what a Node measures (sums, FFT, bands, hop and frame records). Plain C++20, no host types.
 - `core/link`: the shared memory that connects the Nodes and the Stage of one DAW session (slots, records, labels, the scene). `os_win.cpp` is the only file that knows the operating system.
-- `core/stage`: the Stage's analysis (alignment, the Own and Estimated layers, Hearing and masking, the scene) and the estimator with its NNLS solver and Gram kernels.
+- `core/stage`: the Stage's analysis (alignment, the Own and Estimated layers, Hearing and masking, the scene), the estimator with its NNLS solver and Gram kernels, and the work by the sound: the sounds lined up (`line_up`), who is in which bus (`parents`, `sound_tree`), what each bus does (`chain`) and each part's share (`shares`), the thread that runs it (`sound_watch`), the buses' two ends (`bus_pairs`) and its word in the scene (`sound_scene`).
 - `core/hearing`: the loudness model behind Hearing (the ear, excitation, specific and partial loudness, the heard centre). Plain C++20.
-- `adapters/vst3`: the two VST3 plug-ins (processor, controller, the Stage's editor view, saved state).
+- `adapters/vst3`: the five VST3 plug-ins, Node, FX Return, Bus First, Bus Last and Stage (processor, controller, the Stage's editor view, saved state). They share one processor; `factory.cpp` lists them and `ids.h` holds their class IDs, which must never change.
 - `ui/web`: the Stage's page (`index.html`, `stage.js`, `stage_map.js`, three.js), bundled into the binary at build time by `cmake/embed_page.cmake`.
 - `ui/host`: the window that holds the page, using choc's WebView (WebView2 on Windows).
 - `tests`: the core's tests (doctest) and two stress tests of the link; `tests/stage_map_test.mjs` tests the page's maths with Node.js.
@@ -26,7 +26,7 @@ Contributions are licensed under the GNU Affero General Public License v3.0 only
 - `tools`: build, packaging and inspection tools (below).
 - `installer`: the Inno Setup script.
 - `external`: choc and doctest, with their licences.
-- [DESIGN.md](DESIGN.md): how it works and what was measured. [ROADMAP.md](ROADMAP.md): what comes next. [CHANGELOG.md](CHANGELOG.md): what changed in each release.
+- [DESIGN.md](DESIGN.md): how it works, its budgets and what was measured. [docs/TECHNICAL.md](docs/TECHNICAL.md): the same told as a walk through the code, with how it is tested. [ROADMAP.md](ROADMAP.md): what comes next. [CHANGELOG.md](CHANGELOG.md): what changed in each release.
 
 ## Building on Windows
 
@@ -57,8 +57,9 @@ tools\build.cmd Release core
 
 `tools\build.cmd` runs them all through `ctest`:
 
-- `mixdome_tests`: the core's tests (measuring, FFT, link, estimator, Hearing, analysis). They need no DAW.
-- `link_stress_short` and `labels_stress_short`: writers and readers on one link at full speed for a few seconds, checking that no record is torn. Run `link_stress` and `labels_stress` by hand for longer runs or across processes.
+- `mixdome_tests`: the core's tests (measuring, FFT, link, estimator, Hearing, analysis, who is in which bus). They need no DAW.
+- `watch_stress_short`: a session's instances written in real time with the work by the sound beside them. By hand: `watch_stress <seconds> [parts] [share of a core] [threads that keep the computer busy]` prints how old the answers were, how many parts were sure or left out, and how long a block's writing took with and without it.
+- `link_stress_short`, `sound_stress_short` and `labels_stress_short`: writers and readers on one link at full speed for a few seconds, checking that no record and no kept sound is torn. Run `link_stress` and `labels_stress` by hand for longer runs or across processes.
 - `stage_map`: the page's placement maths (needs Node.js).
 - `activation`: `tools/activation_test` loads the built plug-in as a host does and calls it in the orders seen in real hosts, including Fender Studio Pro's doubled loads. It needs no DAW.
 
@@ -66,9 +67,10 @@ tools\build.cmd Release core
 
 ## Tools
 
-- `tools/link_dump`: opens a running DAW session's link from outside and prints its slots, the scene (`--scene`) or what the window did (`--viewer`). It can also write test settings into a slot.
+- `tools/link_dump`: opens a running DAW session's link from outside and prints its slots, the scene (`--scene`), what the window did (`--viewer`) or which bus each part goes into and how much of the mix it is, found by the sound (`--parents <seconds>`, while the DAW plays; `--beside <seconds>` does that work on a thread of its own, as the Stage would, and prints how late it was and what it took). It can also write test settings into a slot.
 - `tools/link_record`: copies every record of a session's link into a file while the DAW plays.
 - `tools/measure_dump` and `tools/est_replay`: run the measurer and the estimator on files, for comparison with a reference implementation.
+- `tools/parents_replay`: finds which bus each sound goes into, and through what faders, from files, for the same comparison. With `--shares` or `--live` also how much of the mix each part is. `--opened <s>` plays `--live` with nobody looking until then.
 - `tools/hearing_dump`: runs the Hearing model on spectra from a text file and prints its excitation, loudness and centre, for comparison with another implementation of the model.
 - `tools/stage_window_test`: the Stage's window outside any DAW, fed with made-up scenes.
 - `tools/threads_in.py`: the CPU time of the threads a module started in a running process.
@@ -76,7 +78,7 @@ tools\build.cmd Release core
 
 ## Writing
 
-Text in the repository is in English. Keep comments and documents plain and factual, and describe the code as it is now. Every source file starts with an `SPDX-License-Identifier: AGPL-3.0-only` line and the line `Copyright (C) 2026 VerkCoding`.
+Text in the repository is in English. Keep comments and documents plain and factual, and describe the code as it is now. The window's texts are the exception: each is in `ui/web/strings.js` in English and in Vietnamese, and a new one needs both (a Vietnamese one missing falls back to the English). The user guide is in two files, README.md and README.vi.md, kept alike. Every source file starts with an `SPDX-License-Identifier: AGPL-3.0-only` line and the line `Copyright (C) 2026 VerkCoding`.
 
 ## Reporting a problem
 

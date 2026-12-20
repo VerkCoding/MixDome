@@ -48,6 +48,7 @@ struct Rig
     std::unique_ptr<Analyzer> analyzer;
     int fed = 0;
     bool offline = false; // the host rendering: every block flagged so
+    int loopFrom = 0, loopTo = 0; // the song played round and round between the two (none: 0, 0)
     int stepEvery = 2400; // samples between the analyzer's steps (2400: as fast as playing)
     uint64_t stageToken = 0;
 
@@ -117,9 +118,11 @@ struct Rig
 
     void feedOne (Voice& v, int n, bool isNode)
     {
-        const int at = fed - v.late;
+        int at = fed - v.late;
         if (at < 0)
             return;
+        if (loopTo > loopFrom && at >= loopTo)
+            at = loopFrom + (at - loopFrom) % (loopTo - loopFrom);
         v.writer.beat ();
         ConfigBlock config;
         if (isNode && v.writer.takeConfig (config))
@@ -294,6 +297,51 @@ TEST_CASE ("stage: a Node that stops being processed is not running; one that is
     rig.link->slot (static_cast<uint32_t> (a.slot)).owner.store (0);
     rig.analyzer->step (0.05);
     CHECK (rig.link->scene ().parts == 1);
+}
+
+TEST_CASE ("stage: Bus First and Bus Last are no parts of the mix, and change nothing in the scene")
+{
+    // the same music twice, the second time with a bus's two ends in the link, heard as any Node
+    std::unique_ptr<Scene> seen[2];
+    for (int with = 0; with < 2; ++with)
+    {
+        Rig rig ("buses");
+        rig.add (Test::noise (42, 0.3, kLen), Test::noise (43, 0.3, kLen));
+        rig.add (Test::noise (7, 0.2, kLen), Test::noise (8, 0.1, kLen));
+        rig.stage ();
+        if (with)
+            for (SlotKind kind : {kSlotFirst, kSlotLast})
+            {
+                Voice& bus = rig.add (rig.mix.l, rig.mix.r); // it holds the whole mix, as a bus of both would
+                rig.link->slot (static_cast<uint32_t> (bus.slot)).kind.store (kind);
+            }
+        rig.play (4.0);
+        seen[with] = std::make_unique<Scene> ();
+        REQUIRE (readScene (rig.link->scene (), *seen[with]));
+    }
+    REQUIRE (seen[0]->parts == 3);
+    REQUIRE (seen[1]->parts == 3);
+    CHECK (seen[0]->detector == seen[1]->detector);
+    // what is heard is the same to the bit; what is solved ends when the computer has the time for
+    // it, so that two runs on a busy one differ a little
+    CHECK (seen[0]->unexplained == doctest::Approx (seen[1]->unexplained).epsilon (0.01));
+    for (int k = 0; k < 3; ++k)
+    {
+        CAPTURE (k);
+        const ScenePart &a = seen[0]->part[k], &b = seen[1]->part[k];
+        CHECK (a.slot == b.slot);
+        CHECK (a.flags == b.flags);
+        CHECK (a.hopEnd == b.hopEnd);
+        CHECK (a.frameEnd == b.frameEnd);
+        CHECK (a.sumLL == b.sumLL);
+        CHECK (a.sumRR == b.sumRR);
+        CHECK (a.kL == b.kL);
+        CHECK (a.x == b.x);
+        CHECK (a.y == b.y);
+        CHECK (a.z == b.z);
+        CHECK (std::fabs (a.ex - b.ex) < 0.5f);
+        CHECK (std::fabs (a.ez - b.ez) < 0.1f);
+    }
 }
 
 TEST_CASE ("stage: a Node whose process has gone leaves the scene; one not running in a living process stays")
@@ -1673,7 +1721,7 @@ TEST_CASE ("stage: a Node after the master's processing is the tap: out of the s
     }
 }
 
-TEST_CASE ("stage: a part is drawn as sure only where the Nodes explain 95 % of the mix where it sounds")
+TEST_CASE ("stage: a part is drawn as sure only where the Nodes explain 99.5 % of the mix where it sounds")
 {
     // two Nodes into a made mix with a steady noise from no Node: faint at about 20 % of the mix,
     // the parts' fit about 0.8 and nothing sure (the detector quiet: nothing moves); 35 dB under,
@@ -1701,7 +1749,7 @@ TEST_CASE ("stage: a part is drawn as sure only where the Nodes explain 95 % of 
             const ScenePart& p = rig.part (v->slot);
             INFO ("slot " << v->slot << ", why " << p.why << ", fit " << p.fit << ", confidence " << p.confidence);
             CHECK ((p.flags & kSceneEstimated) != 0);
-            CHECK (p.confidence >= kSureConfidence);
+            CHECK (p.confidence >= 0.95f);
             if (k < 0.1)
             {
                 CHECK (p.fit > 0.99f);
@@ -1712,7 +1760,7 @@ TEST_CASE ("stage: a part is drawn as sure only where the Nodes explain 95 % of 
             {
                 CHECK (p.fit < 0.9f);
                 CHECK ((p.flags & kSceneSure) == 0);
-                CHECK (p.why == kWhyUnexplained);
+                CHECK ((p.why & kWhyUnexplained) != 0u);
             }
         }
     }
@@ -1780,6 +1828,396 @@ TEST_CASE ("stage: the tap's frames come after the mix's: waited for up to a sec
     }
 }
 
+TEST_CASE ("stage: the Nodes over a second ahead of the Stage: their frames are kept for it, and each is shown at the Stage's moment")
+{
+    // a chain with a long latency before the Stage, and a host that processes the tracks ahead of the
+    // master: the mix comes 1.1 s after the Nodes. b stops for two seconds and comes back 12 dB louder
+    // (its Node first, the mix after): its level against the mix must be the one of the same moment.
+    // Then round a loop of 3 s.
+    const int late = 52800, len = 24 * 48000;
+    Rig rig ("ahead");
+    const std::vector<float> na = Test::noise (171, 0.25, len);
+    std::vector<float> nb = Test::noise (172, 0.1, len);
+    for (int i = 0; i < len; ++i)
+        nb[static_cast<size_t> (i)] *= i < 8 * 48000 ? 1.0f : i < 10 * 48000 ? 0.0f : 4.0f;
+    Voice& a = rig.add (na, na);
+    Voice& b = rig.add (nb, nb);
+    std::vector<float> m (static_cast<size_t> (len));
+    for (size_t i = 0; i < m.size (); ++i)
+        m[i] = static_cast<float> (0.7 * na[i] + 0.5 * nb[i]);
+    rig.stage (m, m);
+    rig.mix.late = late;
+    rig.play (7.5);
+    CHECK (rig.link->scene ().unexplained < 0.01f);
+    for (const Voice* v : {&a, &b})
+    {
+        CAPTURE (v->slot);
+        CAPTURE (rig.part (v->slot).why);
+        CHECK ((rig.part (v->slot).flags & kSceneSure) != 0);
+    }
+    // the windows end where the Stage is, whatever the Node has sent since
+    CHECK (std::llabs (rig.part (a.slot).frameEnd - rig.part (0).frameEnd) <= 2048);
+    // through b's rest and its return, each sure reading of a is right for the moment it is shown at
+    const double quiet = 10.0 * std::log10 (0.49 * 0.0625 / (0.49 * 0.0625 + 0.25 * 0.01)), alone = 0.0;
+    const double loud = 10.0 * std::log10 (0.49 * 0.0625 / (0.49 * 0.0625 + 0.25 * 0.16));
+    int sure = 0;
+    while (rig.fed < 16 * 48000)
+    {
+        rig.play (0.05);
+        const ScenePart& p = rig.part (a.slot);
+        const double at = static_cast<double> (rig.part (0).frameEnd) / 48000.0;
+        if (!(p.flags & kSceneSure))
+            continue;
+        ++sure;
+        CAPTURE (at);
+        if (at < 7.9)
+            CHECK (p.ez == doctest::Approx (quiet).scale (1.0).epsilon (0.15));
+        else if (at > 9.2 && at < 9.9)
+            CHECK (p.ez == doctest::Approx (alone).scale (1.0).epsilon (0.15));
+        else if (at > 11.2)
+            CHECK (p.ez == doctest::Approx (loud).scale (1.0).epsilon (0.15));
+    }
+    CHECK (sure > 60);
+    rig.loopFrom = 12 * 48000;
+    rig.loopTo = 15 * 48000;
+    rig.play (6.0);
+    CHECK (rig.part (a.slot).ez == doctest::Approx (loud).scale (1.0).epsilon (0.2));
+    CHECK ((rig.part (a.slot).flags & kSceneSure) != 0);
+    CHECK ((rig.part (b.slot).flags & kSceneSure) != 0);
+    CHECK (rig.link->scene ().unexplained < 0.02f);
+}
+
+TEST_CASE ("stage: after the master's processing, a part that rests is shown at the tap's moment, as without a tap")
+{
+    // the tap the mix itself (nothing after the master): every value must be the one without a tap. b
+    // sounds for 0.3 s and rests for 0.6, while c turns the mix up and down by 12 dB.
+    struct Seen
+    {
+        float z;
+        bool sure;
+    };
+    std::vector<Seen> seen[2];
+    const std::vector<float> na = Test::noise (181, 0.1, kLen);
+    std::vector<float> nb = Test::noise (182, 0.25, kLen), nc = Test::noise (183, 0.25, kLen);
+    for (int i = 0; i < kLen; ++i)
+    {
+        if (i % 43200 >= 14400)
+            nb[static_cast<size_t> (i)] = 0.0f;
+        nc[static_cast<size_t> (i)] *= (i / 33600) % 2 == 0 ? 1.0f : 0.25f;
+    }
+    for (const bool tap : {false, true})
+    {
+        Rig rig ("tapsame");
+        Voice& a = rig.add (na, na);
+        Voice& b = rig.add (nb, nb);
+        Voice& c = rig.add (nc, nc);
+        std::vector<float> m (static_cast<size_t> (kLen));
+        for (size_t i = 0; i < m.size (); ++i)
+            m[i] = 0.5f * (na[i] + nb[i] + nc[i]);
+        if (tap)
+        {
+            Voice& t = rig.add (m, m);
+            PartSettings ps {};
+            REQUIRE (readSettings (*rig.link, static_cast<uint32_t> (t.slot), ps));
+            ps.flags |= kSetRole;
+            ps.role = kRoleAfter;
+            REQUIRE (writeSettings (*rig.link, static_cast<uint32_t> (t.slot), ps));
+        }
+        rig.stage (m, m);
+        rig.play (6.0);
+        for (int k = 0; k < 110; ++k)
+        {
+            rig.play (0.05);
+            for (const Voice* v : {&a, &b, &c})
+                seen[tap ? 1 : 0].push_back ({rig.part (v->slot).ez, (rig.part (v->slot).flags & kSceneSure) != 0});
+        }
+    }
+    REQUIRE (seen[0].size () == seen[1].size ());
+    int sure = 0;
+    double most = 0.0;
+    for (size_t k = 0; k < seen[0].size (); ++k)
+        if (seen[0][k].sure && seen[1][k].sure)
+        {
+            ++sure;
+            most = std::max (most, static_cast<double> (std::fabs (seen[0][k].z - seen[1][k].z)));
+        }
+    MESSAGE ("sure with and without the tap: " << sure << " of " << seen[0].size () << " readings, the most between them " << most << " dB");
+    CHECK (sure > 100);
+    CHECK (most < 0.6);
+}
+
+TEST_CASE ("stage: a part whose polarity is turned after its Node is lined up by what it is, not moved to a wrong peak")
+{
+    // a bass, turned: nothing to move; a wide noise, turned and 37 samples late: moved by those 37; and the
+    // bass as it is: as before
+    const std::vector<float> bass = bandOfSines (191, 60.0, 200.0, 24, 0.05, kLen), wide = Test::noise (192, 0.25, kLen), other = Test::noise (193, 0.05, kLen);
+    for (const int what : {0, 1, 2})
+    {
+        CAPTURE (what);
+        Rig rig ("turned");
+        const std::vector<float>& x = what == 1 ? wide : bass;
+        const std::vector<float> held = scaled (what == 1 ? delayed (wide, 37) : bass, what == 2 ? 0.8 : -0.8);
+        Voice& a = rig.add (x, x);
+        rig.add (other, other);
+        std::vector<float> m (static_cast<size_t> (kLen));
+        for (size_t i = 0; i < m.size (); ++i)
+            m[i] = held[i] + other[i];
+        rig.stage (m, m);
+        rig.play (11.5);
+        const ScenePart& p = rig.part (a.slot);
+        CHECK (p.offset == (what == 1 ? -37 : 0));
+        if (what == 1)
+            CHECK (std::fabs (p.lag) < 1.0f);
+    }
+}
+
+TEST_CASE ("stage: a role whose settings cannot be read for a moment stays as it was, and is read at the next step")
+{
+    Rig rig ("torn");
+    const std::vector<float> na = Test::noise (201, 0.25, kLen), nb = Test::noise (202, 0.25, kLen);
+    Voice& a = rig.add (na, nb);
+    Voice& t = rig.add (scaled (na, 0.5), scaled (nb, 0.5));
+    const auto role = [&] (uint32_t to) {
+        PartSettings ps {};
+        REQUIRE (readSettings (*rig.link, static_cast<uint32_t> (t.slot), ps));
+        ps.flags |= kSetRole;
+        ps.role = to;
+        REQUIRE (writeSettings (*rig.link, static_cast<uint32_t> (t.slot), ps));
+    };
+    role (kRoleAfter);
+    rig.stage (scaled (na, 0.8), scaled (nb, 0.8));
+    rig.play (3.0);
+    REQUIRE (rig.link->scene ().tapSlot == static_cast<uint32_t> (t.slot));
+    role (kRolePart);
+    Slot& s = rig.link->slot (static_cast<uint32_t> (t.slot));
+    s.settingsSeq.fetch_add (1); // a writer halfway
+    rig.play (0.5);
+    CHECK (rig.link->scene ().tapSlot == static_cast<uint32_t> (t.slot));
+    CHECK ((rig.part (a.slot).flags & kSceneEstimated) != 0);
+    s.settingsSeq.fetch_add (1);
+    rig.play (0.05);
+    CHECK (rig.link->scene ().tapSlot == kSceneNoSlot);
+}
+
+TEST_CASE ("stage: a sure part whose double comes in is at no moment drawn as sure and wrong")
+{
+    Rig rig ("double");
+    const std::vector<float> na = Test::noise (211, 0.25, kLen), nc = Test::noise (212, 0.25, kLen);
+    std::vector<float> nb = Test::noise (213, 0.0025, kLen); // a again from 6 s on, with a little of its own
+    for (int i = 0; i < kLen; ++i)
+        nb[static_cast<size_t> (i)] = i < 6 * 48000 ? 0.0f : nb[static_cast<size_t> (i)] + 0.9f * na[static_cast<size_t> (i)];
+    Voice& a = rig.add (na, na);
+    Voice& b = rig.add (nb, nb);
+    Voice& c = rig.add (nc, nc);
+    std::vector<float> m (static_cast<size_t> (kLen));
+    for (size_t i = 0; i < m.size (); ++i)
+        m[i] = 0.5f * na[i] + 0.8f * nb[i] + 0.4f * nc[i];
+    rig.stage (m, m);
+    rig.play (5.9);
+    REQUIRE ((rig.part (a.slot).flags & kSceneSure) != 0);
+    int wrong = 0, sure = 0;
+    while (rig.fed < kLen - 4800)
+    {
+        rig.play (0.05);
+        for (const Voice* v : {&a, &b, &c})
+        {
+            const ScenePart& p = rig.part (v->slot);
+            if (!(p.flags & kSceneSure) || !(p.pL > 0.0))
+                continue;
+            ++sure;
+            const double k = v == &a ? 0.5 : v == &b ? 0.8 : 0.4;
+            wrong += std::fabs (10.0 * std::log10 ((p.hpL + p.hpR) / (p.pL + p.pR)) - 20.0 * std::log10 (k)) > 1.0 ? 1 : 0;
+        }
+    }
+    MESSAGE ("drawn as sure " << sure << " times, wrong " << wrong);
+    CHECK (wrong == 0);
+    CHECK (sure > 20);
+}
+
+TEST_CASE ("stage: what it takes to be drawn as sure, as it was measured")
+{
+    // the made cases the limits were measured on (core/stage/analyzer.h) are to be run again before any
+    // of these is moved
+    CHECK (kSureStays.offDb == 0.6);
+    CHECK (kSureStays.moveDb == 1.0);
+    CHECK (kSureStays.apartDb == 0.7);
+    CHECK (kSureSpreads == 2.0);
+    CHECK (kSureChances == 3.0);
+    CHECK (kSureTapMoves == 0.2);
+    CHECK (kSureFit == 0.995);
+    CHECK (kSureSettleSeconds == 4.0);
+    CHECK (kSureWayDb == 0.5);
+    // it begins inside the limits it stays within
+    CHECK (kSureBegins.offDb < kSureStays.offDb);
+    CHECK (kSureBegins.moveDb < kSureStays.moveDb);
+    CHECK (kSureBegins.apartDb < kSureStays.apartDb);
+}
+
+TEST_CASE ("stage: a gain that moves on some parts leaves those unsure, and not the others")
+{
+    // from 7 s on, what two low parts go through moves by 5 dB four times a second, as a compressor on
+    // their bus would: not sure any more, while the two that sound far above them stay so
+    Rig rig ("some");
+    std::vector<std::vector<float>> n;
+    const float k[4] = {0.5f, 0.4f, 0.6f, 0.45f};
+    for (int i = 0; i < 4; ++i)
+    {
+        n.push_back (i < 2 ? bandOfSines (230 + static_cast<uint64_t> (i), 100.0, 600.0, 60, 0.02, kLen)
+                           : bandOfSines (230 + static_cast<uint64_t> (i), 2600.0, 9000.0, 200, 0.01, kLen));
+        rig.add (n.back (), n.back ());
+    }
+    std::vector<float> m (static_cast<size_t> (kLen));
+    for (size_t i = 0; i < m.size (); ++i)
+    {
+        const double t = static_cast<double> (i) / 48000.0;
+        const float g = t < 7.0 ? 1.0f : static_cast<float> (std::pow (10.0, -5.0 * (0.5 - 0.5 * std::cos (2.0 * Test::kPi * 4.0 * (t - 7.0))) / 20.0));
+        m[i] = g * (k[0] * n[0][i] + k[1] * n[1][i]) + k[2] * n[2][i] + k[3] * n[3][i];
+    }
+    rig.stage (m, m);
+    rig.play (6.9);
+    for (const auto& v : rig.nodes)
+    {
+        const ScenePart& p = rig.part (v->slot);
+        INFO ("why " << p.why << ", fit " << p.fit << ", doubt " << p.doubt);
+        CHECK (p.doubt < 0.8f);
+        CHECK ((p.why & kWhyDetector) == 0u);
+    }
+    rig.play (2.1);
+    int moved = 0, still = 0, looks = 0;
+    while (rig.fed < kLen - 4800)
+    {
+        rig.play (0.05);
+        ++looks;
+        for (int i = 0; i < 4; ++i)
+        {
+            const ScenePart& p = rig.part (rig.nodes[static_cast<size_t> (i)]->slot);
+            if (i >= 2)
+            {
+                still += (p.flags & kSceneSure) ? 1 : 0;
+                continue;
+            }
+            moved += (p.flags & kSceneSure) ? 1 : 0;
+            CHECK ((p.why & kWhyDetector) != 0u);
+            CHECK (p.doubt > 0.5f);
+        }
+    }
+    MESSAGE ("looks " << looks << ": the moved drawn as sure " << moved << " times, the others " << still << " of " << 2 * looks);
+    CHECK (moved == 0);
+    CHECK (still > looks);
+}
+
+TEST_CASE ("stage: a part whose fader moves is measuring until it holds")
+{
+    // a fader that rises by 1.5 dB a second from 6 s to 9 s
+    Rig rig ("fader");
+    const std::vector<float> na = Test::noise (251, 0.1, kLen), nb = Test::noise (252, 0.1, kLen);
+    Voice& a = rig.add (na, na);
+    Voice& b = rig.add (nb, nb);
+    std::vector<float> m (static_cast<size_t> (kLen));
+    for (size_t i = 0; i < m.size (); ++i)
+    {
+        const double t = static_cast<double> (i) / 48000.0;
+        m[i] = 0.5f * nb[i] + static_cast<float> (0.5 * std::pow (10.0, 1.5 * std::clamp (t - 6.0, 0.0, 3.0) / 20.0)) * na[i];
+    }
+    rig.stage (m, m);
+    rig.play (5.9);
+    CHECK ((rig.part (a.slot).flags & kSceneSure) != 0);
+    CHECK ((rig.part (b.slot).flags & kSceneSure) != 0);
+    rig.play (1.6);
+    while (rig.fed < 9 * 48000)
+    {
+        rig.play (0.05);
+        CHECK ((rig.part (a.slot).why & kWhyMeasuring) != 0u);
+    }
+}
+
+TEST_CASE ("stage: a master's processing that moves its gain from frame to frame puts each part's level in doubt")
+{
+    Rig rig ("jumps");
+    const std::vector<float> na = Test::noise (241, 0.2, kLen), nb = Test::noise (242, 0.2, kLen);
+    Voice& a = rig.add (na, na);
+    rig.add (nb, nb);
+    std::vector<float> m (static_cast<size_t> (kLen)), after (m.size ());
+    for (size_t i = 0; i < m.size (); ++i)
+    {
+        m[i] = 0.5f * (na[i] + nb[i]);
+        after[i] = m[i] * ((i / 2048) % 2 == 0 ? 1.0f : 0.6f); // 4.4 dB from frame to frame
+    }
+    Voice& t = rig.add (after, after);
+    PartSettings ps {};
+    REQUIRE (readSettings (*rig.link, static_cast<uint32_t> (t.slot), ps));
+    ps.flags |= kSetRole;
+    ps.role = kRoleAfter;
+    REQUIRE (writeSettings (*rig.link, static_cast<uint32_t> (t.slot), ps));
+    rig.stage (m, m);
+    rig.play (10.0);
+    const ScenePart& p = rig.part (a.slot);
+    CHECK ((p.flags & kSceneEstimated) != 0);
+    CHECK (p.doubt > 0.7f); // the estimate before the processing is right: all of it is the moving gain
+    CHECK (p.doubt < 1.2f);
+    CHECK (p.why == kWhyDetector);
+}
+
+TEST_CASE ("stage: how far off a part can be, held to the limits")
+{
+    const auto why = [] (double off, double spread, double chance, double move, double apart, double tapMoves = 0.0, bool wasSure = false) {
+        Estimator::Check c;
+        c.ready = true;
+        c.off = off;
+        c.spread = spread;
+        c.chance = chance;
+        c.move = move;
+        c.apart = apart;
+        float doubt = 0.0f;
+        return reasonsOff (c, tapMoves, wasSure, doubt);
+    };
+    const uint32_t off = kWhyDetector, others = kWhyConfidence;
+    CHECK (why (0.1, 0.05, 0.05, 0.5, 0.2) == 0u);
+    // each share alone, and the shares together
+    CHECK (why (0.49, 0.0, 0.0, 0.0, 0.0) == 0u);
+    CHECK (why (0.51, 0.0, 0.0, 0.0, 0.0) == off);
+    CHECK (why (0.0, 0.24, 0.0, 0.0, 0.0) == 0u);
+    CHECK (why (0.0, 0.26, 0.0, 0.0, 0.0) == off);
+    CHECK (why (0.0, 0.0, 0.16, 0.0, 0.0) == 0u);
+    CHECK (why (0.0, 0.0, 0.17, 0.0, 0.0) == others);
+    CHECK (why (0.0, 0.0, 0.0, 0.0, 0.0, 2.4) == 0u);
+    CHECK (why (0.0, 0.0, 0.0, 0.0, 0.0, 2.6) == off);
+    CHECK (why (0.2, 0.05, 0.08, 0.0, 0.0) == off);
+    CHECK (why (0.1, 0.05, 0.11, 0.0, 0.0) == others);
+    CHECK (why (0.0, 0.0, 0.0, 0.89, 0.0) == 0u);
+    CHECK (why (0.0, 0.0, 0.0, 0.91, 0.0) == off);
+    CHECK (why (0.0, 0.0, 0.0, 0.0, 0.59) == 0u);
+    CHECK (why (0.0, 0.0, 0.0, 0.0, 0.61) == others);
+    // one that was sure stays so up to the wider limits, and no further
+    CHECK (why (0.59, 0.0, 0.0, 0.99, 0.69, 0.0, true) == 0u);
+    CHECK (why (0.61, 0.0, 0.0, 0.0, 0.0, 0.0, true) == off);
+    CHECK (why (0.0, 0.0, 0.21, 0.0, 0.0, 0.0, true) == others);
+    CHECK (why (0.0, 0.0, 0.0, 1.01, 0.0, 0.0, true) == off);
+    CHECK (why (0.0, 0.0, 0.0, 0.0, 0.71, 0.0, true) == others);
+    // not read, or not a number: never sure
+    CHECK (why (std::nan (""), 0.0, 0.0, 0.0, 0.0) == kWhyMeasuring);
+    CHECK (why (0.0, 0.0, 0.0, std::nan (""), 0.0) == kWhyMeasuring);
+    CHECK (why (0.0, 0.0, 0.0, 0.0, std::nan (""), 0.0, true) == kWhyMeasuring);
+    float doubt = 0.0f;
+    CHECK (reasonsOff (Estimator::Check {}, 0.0, true, doubt) == kWhyMeasuring);
+    CHECK (doubt == 99.0f);
+    Estimator::Check c;
+    c.ready = true;
+    c.off = 0.1;
+    c.spread = 0.05;
+    c.chance = 0.1;
+    CHECK (reasonsOff (c, 0.5, false, doubt) == others);
+    CHECK (doubt == doctest::Approx (0.6));
+    // past the limit of its movement, or of how far apart its two answers are, it can be as far off as that
+    c.move = 2.5;
+    CHECK (reasonsOff (c, 0.5, false, doubt) == off);
+    CHECK (doubt == doctest::Approx (2.5));
+    c.move = 0.5;
+    c.apart = 1.5;
+    CHECK (reasonsOff (c, 0.5, false, doubt) == others);
+    CHECK (doubt == doctest::Approx (1.5));
+}
+
 TEST_CASE ("stage: every measurer started again and the song played from earlier, the tap late: its values come back")
 {
     // a host that reopens its audio device (REAPER when it is in the background and stopped) starts
@@ -1834,6 +2272,23 @@ TEST_CASE ("stage: every measurer started again and the song played from earlier
     const ScenePart& pc = rig.part (c.slot);
     CHECK (pc.frames == 0u);
     CHECK ((pc.flags & kSceneSure) == 0);
+}
+
+TEST_CASE ("stage: parts that all sound the same are not taken for a Node after the master")
+{
+    // each is in step with the whole mix, and none of the others is a part of its own beside it
+    Rig rig ("same");
+    const std::vector<float> n = Test::noise (221, 0.2, kLen);
+    for (int k = 0; k < 3; ++k)
+        rig.add (n, n);
+    rig.stage ();
+    while (rig.fed < 6 * 48000)
+    {
+        rig.play (0.05);
+        for (const auto& v : rig.nodes)
+            if (rig.part (v->slot).flags & kSceneLooksAfter)
+                FAIL ("taken for one at " << rig.fed / 48000.0 << " s");
+    }
 }
 
 TEST_CASE ("stage: a Node that holds the whole mix, no role set, leaves the solve and is asked about")

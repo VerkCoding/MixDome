@@ -83,7 +83,7 @@ tresult PLUGIN_API Controller::setComponentState (IBStream* state)
 
 // The Stage's window. Its controller reads the scene from the link itself (the
 // processor's analysis wrote it there), so it needs no message from the processor and may run
-// apart from it (kDistributable). The Node has no window. A setting made in
+// apart from it (kDistributable). The other plug-ins have no window. A setting made in
 // the window is written into the link and the host is told the project changed
 // (setDirty marks the project in REAPER and in Cubase).
 IPlugView* PLUGIN_API Controller::createView (FIDString name)

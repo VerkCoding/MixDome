@@ -1,12 +1,18 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 VerkCoding
 //
-// The audio part of both plug-ins. Both pass the audio through untouched (32 or 64 bit, mono
+// The audio part of every plug-in. All pass the audio through untouched (32 or 64 bit, mono
 // or stereo), report no latency and no tail, keep a versioned state (the bypass switch, the
 // instance's identity and what the user set for the part), measure what passes (core/measure)
 // and write the records into their slot of the DAW session's link (core/link), with what the
-// host says of the track:
+// host says of the track; and while a Stage listens they keep the last seconds of the sound itself
+// in shared memory of their own (core/link/sound.h):
 //   the Node takes one of the Nodes' slots, and measures sums only while no Stage listens;
+//   the FX Return is a Node for an effect return: the same in every way, but marked a return from
+//   the start (as if the user had chosen it in the window, which can still change it; a saved
+//   project keeps what was chosen);
+//   Bus First and Bus Last, at the start and the end of a bus's own effects, do as a Node does, in
+//   slots that say which they are: the scene has no entry for them;
 //   the Stage takes the Stage's slot; its heartbeat there is what the Nodes watch. It also
 //   runs the analysis (core/stage) on a thread of its own, every 50 ms, from the moment it
 //   has its slot until it gives it back.
@@ -18,8 +24,10 @@
 
 #include "core/link/link.h"
 #include "core/link/slot_io.h"
+#include "core/link/sound.h"
 #include "core/measure/measurer.h"
 #include "core/stage/analyzer.h"
+#include "core/stage/sound_scene.h"
 
 #include "public.sdk/source/vst/vstaudioeffect.h"
 
@@ -33,10 +41,13 @@ namespace MixDome {
 class Processor : public Steinberg::Vst::AudioEffect
 {
 public:
-	Processor (SlotKind kind, const Steinberg::FUID& controllerClass);
+	Processor (SlotKind kind, const Steinberg::FUID& controllerClass, PartRole role = kRolePart);
 	~Processor () SMTG_OVERRIDE;
 
 	static Steinberg::FUnknown* createNode (void* /*context*/);
+	static Steinberg::FUnknown* createReturn (void* /*context*/);
+	static Steinberg::FUnknown* createFirst (void* /*context*/);
+	static Steinberg::FUnknown* createLast (void* /*context*/);
 	static Steinberg::FUnknown* createStage (void* /*context*/);
 
 	Steinberg::tresult PLUGIN_API initialize (Steinberg::FUnknown* context) SMTG_OVERRIDE;
@@ -59,6 +70,7 @@ private:
 	void startAnalysis ();
 	void stopAnalysis () noexcept;
 	void claimOnActivation ();
+	void keepSound () noexcept;
 
 	const SlotKind kind;
 
@@ -78,8 +90,12 @@ private:
 	SlotWriter writer;
 	const Slot* stageSlot = nullptr;
 	Watch stageWatch;
+	// The sound that passed, for the Stage's background work: its memory is made in setActive()
+	// while this instance has a slot, which then holds its key. process() only writes it.
+	SoundWriter sound;
 
 	// The Stage's analysis: an ordinary thread that shares nothing with process() but the link.
+	std::unique_ptr<SoundScene> soundScene; // what the sound itself says, for the analyzer
 	std::unique_ptr<Analyzer> analyzer;
 	std::thread analysis;
 	std::atomic<bool> analysisStop {false};

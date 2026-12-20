@@ -91,6 +91,30 @@ bool readBehind (const std::atomic<uint64_t>& seq, const T& shared, T& out, int 
 
 } // namespace detail
 
+// What a host says in a new call laid over what it said before. Some name a channel and colour it in
+// separate calls (Ableton Live is reported to), the one for the colour with an empty name: what a
+// call does not speak of stays. A call with a name and no colour means that there is none.
+inline HostLabels labelsAfter (const HostLabels& before, const HostLabels& said) noexcept
+{
+    HostLabels now = said;
+    if (!(said.flags & kHostName) || said.name[0] == 0)
+    {
+        now.flags = (now.flags & ~static_cast<uint32_t> (kHostName)) | (before.flags & kHostName);
+        std::memcpy (now.name, before.name, kNameBytes);
+        if (!(said.flags & kHostColour))
+        {
+            now.flags |= before.flags & kHostColour;
+            now.colour = before.colour;
+        }
+    }
+    if (!(said.flags & kHostIndex))
+    {
+        now.flags |= before.flags & kHostIndex;
+        now.index = before.index;
+    }
+    return now;
+}
+
 // What the host says, from the slot's one writer (the instance's processor).
 inline void writeHostLabels (Link& link, uint32_t index, const HostLabels& labels) noexcept
 {

@@ -186,6 +186,10 @@ inline void writeScene (Scene& shared, const Scene& local, uint32_t writtenMicro
     std::memcpy (shared.addedBand, local.addedBand, sizeof (shared.addedBand));
     std::memcpy (shared.movement, local.movement, sizeof (shared.movement));
     shared.masking = local.masking;
+    shared.way = local.way;
+    shared.late = local.late;
+    shared.buses = local.buses < kSceneBuses ? local.buses : kSceneBuses;
+    std::memcpy (shared.bus, local.bus, sizeof (SceneBus) * shared.buses);
     std::memcpy (shared.part, local.part, sizeof (ScenePart) * shared.parts);
     shared.seq.store (seq + 2, std::memory_order_release);
 }
@@ -214,6 +218,10 @@ inline bool readScene (const Scene& shared, Scene& out, int tries = 200) noexcep
         std::memcpy (out.addedBand, shared.addedBand, sizeof (out.addedBand));
         std::memcpy (out.movement, shared.movement, sizeof (out.movement));
         out.masking = shared.masking;
+        out.way = shared.way;
+        out.late = shared.late;
+        out.buses = shared.buses < kSceneBuses ? shared.buses : kSceneBuses;
+        std::memcpy (out.bus, shared.bus, sizeof (SceneBus) * out.buses);
         out.parts = shared.parts < kSlotCount ? shared.parts : kSlotCount;
         std::memcpy (out.part, shared.part, sizeof (ScenePart) * out.parts);
         std::atomic_thread_fence (std::memory_order_acquire);

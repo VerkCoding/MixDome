@@ -21,6 +21,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <complex>
 #include <limits>
 #include <new>
 #include <string>
@@ -123,7 +124,7 @@ struct Run
         for (size_t t = from; t < to && t < mix.size (); ++t)
         {
             for (size_t i = 0; i < parts.size (); ++i)
-                spectra[i] = est.find (static_cast<uint32_t> (i + 1)) >= 0 ? &parts[i][t].bins[0][0] : nullptr;
+                spectra[i] = est.find (static_cast<uint32_t> (i + 1)) >= 0 && t < parts[i].size () ? &parts[i][t].bins[0][0] : nullptr; // (a part gone silent sends none)
             // the estimator's own order of parts
             std::vector<const float*> ordered (static_cast<size_t> (est.parts ()));
             for (int k = 0; k < est.parts (); ++k)
@@ -406,6 +407,53 @@ TEST_CASE ("gram: the sums forgotten and the products put in, every way the same
     }
 }
 
+TEST_CASE ("gram: two answers taken from a row, and what they leave, every way")
+{
+    Test::Noise g (10);
+    for (const int len : {0, 8, 16, 40, 136})
+    {
+        const size_t n = static_cast<size_t> (len);
+        std::vector<float> x (n), a0 (n), b0 (n);
+        for (size_t k = 0; k < n; ++k)
+        {
+            x[k] = static_cast<float> (g.next ());
+            a0[k] = static_cast<float> (g.next ());
+            b0[k] = static_cast<float> (g.next ());
+        }
+        const float p[2] = {0.7f, -0.3f}, q[2] = {-0.2f, 1.1f};
+        const std::complex<double> cp (p[0], p[1]), cq (q[0], q[1]);
+        std::vector<Gram::LessKernel> less = {&Gram::lessPlain};
+        std::vector<Gram::LeftKernel> left = {&Gram::leftPlain};
+        if (Gram::haveAvx2 ())
+        {
+            less.push_back (&Gram::lessAvx2);
+            left.push_back (&Gram::leftAvx2);
+        }
+        for (size_t w = 0; w < less.size (); ++w)
+        {
+            INFO (len << " floats, way " << w);
+            std::vector<float> a = a0, b = b0;
+            less[w] (a.data (), b.data (), x.data (), len, p, q);
+            double aa = 0.0, bb = 0.0, ab = 0.0;
+            for (size_t k = 0; k + 1 < n; k += 2)
+            {
+                const std::complex<double> v (x[k], x[k + 1]);
+                const std::complex<double> wa = std::complex<double> (a0[k], a0[k + 1]) - cp * v, wb = std::complex<double> (b0[k], b0[k + 1]) - cq * v;
+                CHECK (std::abs (wa - std::complex<double> (a[k], a[k + 1])) < 1e-6);
+                CHECK (std::abs (wb - std::complex<double> (b[k], b[k + 1])) < 1e-6);
+                aa += std::norm (wa);
+                bb += std::norm (wb);
+                ab += (wa * std::conj (wb)).real ();
+            }
+            double e[3] = {-1.0, -1.0, -1.0};
+            left[w] (a.data (), b.data (), len, e);
+            CHECK (std::fabs (e[0] - aa) <= 1e-5 * (aa + 1e-30));
+            CHECK (std::fabs (e[1] - bb) <= 1e-5 * (bb + 1e-30));
+            CHECK (std::fabs (e[2] - ab) <= 1e-5 * (aa + bb + 1e-30));
+        }
+    }
+}
+
 TEST_CASE ("nnls: the unique answer, from any start")
 {
     Test::Noise g (11);
@@ -676,6 +724,223 @@ TEST_CASE ("estimator: two nearly identical parts do not cancel")
     CHECK (run.est.confidence (ib) < 0.9);
     CHECK (run.est.confidence (ic) > 0.95);
     CHECK (run.est.splitDoubt (ic) < 0.1);
+}
+
+TEST_CASE ("estimator: many parts in a plain sum, each at its own level")
+{
+    // thirty-two parts, each a fader and a pan: enough for a free answer to fit what it was made from
+    // and miss what comes next
+    const int n = static_cast<int> (8 * kRate), count = 32;
+    Test::Noise g (90);
+    Run run;
+    Signal mx;
+    for (int p = 0; p < count; ++p)
+    {
+        const Signal a = stereo (static_cast<uint64_t> (900 + p), 0.2, n);
+        const double fader = std::pow (10.0, (g.next () * 10.0 - 10.0) / 20.0), pan = 0.4 * g.next ();
+        const Signal t = scaled (a, fader * (1.0 - pan), 0.0, 0.0, fader * (1.0 + pan));
+        addTo (mx, t);
+        run.parts.push_back (framesOf (a));
+        run.truth.push_back (framesOf (t));
+    }
+    run.mix = framesOf (mx);
+    run.configure ();
+    run.feed (0, run.mix.size ());
+    double worst = 0.0;
+    for (int p = 0; p < count; ++p)
+    {
+        double e[3], tr[3];
+        run.compare (static_cast<size_t> (p), run.mix.size (), 23, e, tr);
+        INFO ("part " << p);
+        const double off = std::fabs (db (e[0] + e[1]) - db (tr[0] + tr[1]));
+        worst = std::max (worst, off);
+        CHECK (off < 0.5);
+        const Estimator::Check c = run.est.check (p);
+        CHECK (c.ready);
+        CHECK (c.off + 2.0 * c.spread + 3.0 * c.chance < 2.0);
+    }
+    MESSAGE ("the furthest off: " << worst << " dB");
+}
+
+TEST_CASE ("estimator: many parts that play notes: the answer is held back as far as sound it has not seen asks for")
+{
+    // twenty-eight parts on the same notes, each a fader and a pan, and a little sound from no Node: few
+    // readings for each, so the answer fitted to the past alone misses what comes next
+    const int n = static_cast<int> (10 * kRate), count = 28, note = 12000;
+    Test::Noise g (90);
+    Run run;
+    Signal mx;
+    for (int p = 0; p < count; ++p)
+    {
+        Signal a = stereo (static_cast<uint64_t> (900 + p), 0.0005, n);
+        const double place = 0.5 * g.next ();
+        for (int at = 0; at < n; at += note)
+        {
+            const double hz = 110.0 * std::pow (2.0, std::floor (18.0 * (g.next () + 1.0)) / 12.0);
+            const double phase = 3.0 * g.next (), loud = 0.1 + 0.05 * g.next ();
+            for (int h = 1; h <= 8; ++h)
+                for (int i = at; i < std::min (n, at + note); ++i)
+                {
+                    const double t = (i - at) / kRate;
+                    const double v = loud / h * std::exp (-4.0 * t) * std::min (1.0, t * 200.0) * std::sin (2.0 * Test::kPi * hz * h * t + phase * h);
+                    a.l[static_cast<size_t> (i)] += static_cast<float> ((1.0 - place) * v);
+                    a.r[static_cast<size_t> (i)] += static_cast<float> ((1.0 + place) * v);
+                }
+        }
+        const double fader = std::pow (10.0, (g.next () * 8.0 - 8.0) / 20.0), pan = 0.4 * g.next ();
+        const Signal t = scaled (a, fader * (1.0 - pan), 0.0, 0.0, fader * (1.0 + pan));
+        addTo (mx, t);
+        run.parts.push_back (framesOf (a));
+        run.truth.push_back (framesOf (t));
+    }
+    addTo (mx, stereo (4242, 0.02, n));
+    run.mix = framesOf (mx);
+    run.configure ();
+    run.feed (0, run.mix.size ());
+    double most = 0.0;
+    for (int p = 0; p < count; ++p)
+    {
+        double e[3], tr[3];
+        run.compare (static_cast<size_t> (p), run.mix.size (), 23, e, tr);
+        INFO ("part " << p);
+        CHECK (std::fabs (db (e[0] + e[1]) - db (tr[0] + tr[1])) < 0.2);
+        const Estimator::Check c = run.est.check (p);
+        most = std::max (most, c.off + 2.0 * c.spread + 3.0 * c.chance);
+    }
+    CHECK (most < 6.0); // 3.7; 10 with the answer fitted to the past alone
+}
+
+TEST_CASE ("estimator: how far off a part can be: next to nothing in a plain sum, and what stands in the way where it is more")
+{
+    const int n = static_cast<int> (8 * kRate);
+    const Signal a = stereo (61, 0.3, n), b = stereo (62, 0.3, n), c = stereo (63, 0.3, n);
+    // c again with a little noise of its own: its twin
+    Signal d = scaled (c, 0.9, 0.0, 0.0, 0.9);
+    addTo (d, stereo (64, 0.003, n));
+    for (const int what : {0, 1, 2})
+    {
+        CAPTURE (what);
+        Signal ta = scaled (a, 0.6, 0.0, 0.0, 0.6);
+        const Signal tb = scaled (b, 0.5, 0.0, 0.0, 0.5);
+        if (what == 1) // a gain that moves 6 dB up and down three times a second: no one answer follows it
+            for (size_t i = 0; i < ta.l.size (); ++i)
+            {
+                const double k = std::pow (10.0, 3.0 * std::sin (2.0 * Test::kPi * 3.0 * static_cast<double> (i) / kRate) / 20.0);
+                ta.l[i] = static_cast<float> (ta.l[i] * k);
+                ta.r[i] = static_cast<float> (ta.r[i] * k);
+            }
+        Signal mx;
+        addTo (mx, ta);
+        addTo (mx, tb);
+        addTo (mx, scaled (c, 0.5, 0.0, 0.0, 0.5));
+        Run run;
+        run.parts = {framesOf (a), framesOf (b), framesOf (c)};
+        if (what == 2)
+        {
+            addTo (mx, scaled (d, 0.5, 0.0, 0.0, 0.5));
+            run.parts.push_back (framesOf (d));
+        }
+        run.mix = framesOf (mx);
+        run.configure ();
+        CHECK_FALSE (run.est.check (0).ready); // nothing heard yet
+        CHECK_FALSE (run.est.check (-1).ready);
+        CHECK_FALSE (run.est.check (99).ready);
+        run.feed (0, run.mix.size ());
+        const Estimator::Check ka = run.est.check (0), kb = run.est.check (1), kc = run.est.check (2);
+        INFO ("a: off " << ka.off << ", spread " << ka.spread << ", chance " << ka.chance << ", move " << ka.move << ", apart " << ka.apart);
+        INFO ("b: off " << kb.off << ", spread " << kb.spread << ", chance " << kb.chance << ", move " << kb.move << ", apart " << kb.apart);
+        INFO ("c: off " << kc.off << ", spread " << kc.spread << ", chance " << kc.chance << ", move " << kc.move << ", apart " << kc.apart);
+        REQUIRE (ka.ready);
+        REQUIRE (kb.ready);
+        REQUIRE (kc.ready);
+        CHECK (kb.off + 2.0 * kb.spread + 3.0 * kb.chance < 0.5); // b is the same in all three
+        CHECK (kb.move < 0.5);
+        if (what == 0)
+            CHECK (ka.off + 2.0 * ka.spread + 3.0 * ka.chance < 0.1);
+        CHECK ((what == 1) == (ka.move > 1.0));
+        CHECK ((what == 2) == (kc.chance > 10.0 * kb.chance + 0.02)); // the twin can take up its level
+    }
+}
+
+TEST_CASE ("estimator: how far off a part can be, as its fader moves, its sound goes and its path is its own")
+{
+    const int n = static_cast<int> (12 * kRate), moved = static_cast<int> (6 * kRate), gone = static_cast<int> (8 * kRate);
+    const Signal a = stereo (65, 0.3, n), b = stereo (66, 0.3, n), d = stereo (68, 0.3, n);
+    Signal c = stereo (67, 0.3, n);
+    for (size_t i = static_cast<size_t> (gone); i < c.l.size (); ++i)
+        c.l[i] = c.r[i] = 0.0f;
+    const Signal quiet = stereo (69, 0.01, n);
+    Signal ta = scaled (a, 0.6, 0.0, 0.0, 0.6);
+    for (size_t i = static_cast<size_t> (moved); i < ta.l.size (); ++i) // 3 dB down at once
+    {
+        ta.l[i] *= 0.708f;
+        ta.r[i] *= 0.708f;
+    }
+    Signal mx;
+    addTo (mx, ta);
+    addTo (mx, scaled (b, 0.5, 0.0, 0.0, 0.5));
+    addTo (mx, scaled (c, 0.5, 0.0, 0.0, 0.5));
+    addTo (mx, scaled (peaking (d, 2000.0, 12.0, 0.7), 0.3, 0.0, 0.0, 0.3)); // an equaliser on it alone
+    addTo (mx, scaled (quiet, 0.5, 0.0, 0.0, 0.5));
+    addTo (mx, stereo (70, 0.03, n)); // and sound from no Node
+    Run run;
+    run.parts = {framesOf (a), framesOf (b), framesOf (c), framesOf (d), framesOf (quiet)};
+    run.mix = framesOf (mx);
+    run.configure ();
+    const auto at = [] (double seconds) { return static_cast<size_t> (seconds * kRate / 2048.0); };
+    run.feed (0, at (5.8));
+    const Estimator::Check before = run.est.check (0);
+    run.feed (at (5.8), at (7.2));
+    const Estimator::Check after = run.est.check (0), still = run.est.check (1), own = run.est.check (3), little = run.est.check (4);
+    INFO ("before: off " << before.off << ", after: " << after.off << "; b: off " << still.off << ", spread " << still.spread << ", apart " << still.apart
+                         << "; the equalised: apart " << own.apart << "; the quiet: spread " << little.spread << ", chance " << little.chance);
+    CHECK (before.off < 0.15);
+    CHECK (after.off > 0.8); // the answer follows the past, and the mix has it 3 dB lower
+    CHECK (still.off < 0.15);
+    CHECK (still.apart < 0.3);
+    CHECK (own.apart > 0.3);
+    CHECK (own.apart > 5.0 * still.apart);
+    CHECK (little.spread > 10.0 * still.spread);
+    CHECK (little.chance > 10.0 * still.chance);
+    CHECK (run.est.check (2).ready);
+    run.feed (at (7.2), at (10.8));
+    CHECK_FALSE (run.est.check (2).ready); // two seconds of nothing: nothing to say of it
+    CHECK (run.est.check (1).ready);
+}
+
+TEST_CASE ("estimator: what each part stands on is read at every fourth solve, and at the next when asked")
+{
+    const int n = static_cast<int> (16 * kRate);
+    const Signal a = stereo (71, 0.3, n), b = stereo (72, 0.3, n);
+    Signal mx;
+    addTo (mx, scaled (a, 0.6, 0.0, 0.0, 0.6));
+    addTo (mx, scaled (b, 0.5, 0.0, 0.0, 0.5));
+    Run run;
+    run.parts = {framesOf (a), framesOf (b)};
+    run.mix = framesOf (mx);
+    run.configure ();
+    size_t at = 0;
+    const auto solve = [&] { // to the next solve's end; true: the confidence was read again
+        const uint64_t before = run.est.solves ();
+        const double was = run.est.confidence (0);
+        while (run.est.solves () == before && at < run.mix.size ())
+        {
+            run.feed (at, at + 1);
+            ++at;
+        }
+        return run.est.confidence (0) != was;
+    };
+    run.feed (0, 70);
+    at = 70;
+    while (!solve ())
+        REQUIRE (at < run.mix.size ());
+    CHECK_FALSE (solve ());
+    CHECK_FALSE (solve ());
+    CHECK_FALSE (solve ());
+    CHECK (solve ());
+    run.est.readConfidence ();
+    CHECK (solve ());
+    REQUIRE (at < run.mix.size ());
 }
 
 TEST_CASE ("estimator: a part with no Node is the share no Node explains")
@@ -1132,6 +1397,48 @@ TEST_CASE ("tap: a known transfer is found, leaves nothing, and a gain that jump
         CHECK (std::fabs (jumps.movement (b) - 20.0 * std::log10 (2.0)) < 0.01);
         CHECK (steady.movement (b) < 1e-3);
     }
+}
+
+TEST_CASE ("tap: an equaliser's shape within a band is found bin by bin")
+{
+    // a narrow bell of 9 dB at 90 Hz, where a band is a handful of bins, and one that moves nothing at
+    // the top; then a gain on top of it all, which the band's transfer takes
+    const int n = static_cast<int> (14 * kRate);
+    const Signal m = stereo (55, 0.3, n);
+    const std::vector<FrameRecord> before = framesOf (m), after = framesOf (scaled (peaking (m, 90.0, 9.0, 3.0), 0.5, 0.0, 0.0, 0.5));
+    const FrameRecord& f = before.front ();
+    Tap tap;
+    tap.configure (kRate, f.size, f.firstBin - ((f.flags & kFlagOtherHalf) ? 1u : 0u), f.binStep, f.binCount);
+    double left = 0.0, flat = 0.0, all = 0.0;
+    for (size_t t = 0; t < before.size (); ++t)
+    {
+        const int half = (before[t].flags & kFlagOtherHalf) ? 1 : 0;
+        const float* x = &before[t].bins[0][0];
+        const float* y = &after[t].bins[0][0];
+        tap.frame (x, y, half);
+        if (t + 60 < before.size ())
+            continue;
+        for (uint32_t k = 0; k < f.binCount; ++k)
+        {
+            const int b = tap.bandOf (half)[k];
+            if (b < 0 || b > 4)
+                continue;
+            const double* tr = tap.transfer (b);
+            const float* s = tap.shape (half) + 4 * k;
+            for (int side = 0; side < 2; ++side)
+            {
+                const double* r = tr + 4 * side;
+                const std::complex<double> in0 (x[4 * k], x[4 * k + 1]), in1 (x[4 * k + 2], x[4 * k + 3]), out (y[4 * k + 2 * static_cast<uint32_t> (side)], y[4 * k + 2 * static_cast<uint32_t> (side) + 1]);
+                const std::complex<double> through = std::complex<double> (r[0], r[1]) * in0 + std::complex<double> (r[2], r[3]) * in1;
+                left += std::norm (out - std::complex<double> (s[2 * side], s[2 * side + 1]) * through);
+                flat += std::norm (out - through);
+                all += std::norm (out);
+            }
+        }
+    }
+    INFO ("left under the shape " << left / all << ", without it " << flat / all);
+    CHECK (left < 0.02 * all);
+    CHECK (flat > 4.0 * left);
 }
 
 namespace {

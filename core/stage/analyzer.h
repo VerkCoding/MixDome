@@ -27,6 +27,8 @@
 
 namespace MixDome {
 
+class SoundScene;
+
 // The Own windows, per Response (core/link/layout.h): X and width over the
 // short one, Y and Z over the long one. The Estimated layer takes the same; the solve's memory
 // (1 s, core/stage/estimator) does not change with them.
@@ -153,7 +155,7 @@ inline constexpr double kTapAfterShare = 0.5;
 // a mastering chain of 7566 samples, with its 0.2 s render-ahead. With the tap in use, a frame of
 // the mix waits for the tap's at most this long (the Nodes' frames for kEstimateWaitSteps), every
 // part keeps its spectra that much longer, and the windows of the values after the processing end
-// at the part's newest frame that came with the tap's, at most this long (and a step) before now.
+// at the moment the tap has reached.
 inline constexpr double kTapWaitSeconds = 1.0;
 // A Node that holds nearly the whole mix (the share of the mix's power coherent with it, over the
 // lag's memory, this much or more) while two other parts of at least a tenth of the mix's level each
@@ -165,30 +167,49 @@ inline constexpr double kLooksAfterOthersDb = -10.0;
 inline constexpr int kLooksAfterOthers = 2;
 
 // When a part's Estimated values are drawn as sure (the rest faded, with the reasons: SceneWhy, core/
-// link/layout.h). Measured offline against truths on two songs, a made set of five scenes and made
-// master chains (a glue compressor, a limiter, a multiband compressor, a widener): of the cells
-// drawn as sure, 95 % or more within 1 dB of the truth.
+// link/layout.h):
 //   settled: the estimate has had the part for 4 s (and the tap's frames for 4 s), and its way into
 //   the mix before the master's processing (as heard over its own power, the short window, read
 //   every half second) moved by 0.5 dB at most over the last 2 s;
-//   its confidence 0.95 or more; the detector quiet (core/stage/detector.h);
-//   per band, its level within 30 dB of the mix's there (20 dB where the master's processing moves
-//   its gain by 0.8 dB or more from frame to frame on average: a limiter, a multiband compressor);
-//   and the bands within that hold 90 % of its power or more;
-//   and the Nodes explain 95 % or more of the mix where it sounds (its fit). Found live on a song
-//   whose two piano parts, nearly the same sound, began together: the estimate took about 20 s to
-//   fit them, and meanwhile, with the detector quiet, they were drawn as sure at fits of 0.6 to 0.9
-//   and 1 to 3 dB off. Where the Nodes explain the mix, sure parts there read 0.999 or more.
-inline constexpr double kSureFit = 0.95;
+//   how far off its level can be (Estimator::Check): the error read over the last 2 s with twice
+//   that reading's standard error, and three times the level's own by chance with every other part
+//   free to move, and with a tap a fifth of how fast the processing moves its gain from frame to
+//   frame (the gain moves within a frame, and a frame has one answer): 0.6 dB at most together;
+//   the error's movement from frame to frame 1 dB at most;
+//   the answer in use within 0.7 dB of the path's shape;
+//   the Nodes explain 99.5 % or more of the mix where it sounds (its fit).
+// A part becomes sure a little inside those limits (kSureBegins) and stays so up to them, so that one
+// at a limit does not go and come. The detector (core/stage/detector.h) speaks of the mix as a whole,
+// and has no say here.
+// Measured on 223 made cases against their exact answers (four songs and a made band, 8 to 31 parts;
+// EQ, compressors, limiters, saturation, side chains, parallel buses, sends and returns, on groups
+// and on the master): 99.9 % of the readings drawn as sure within 1 dB, 98 % in the worst case, and
+// 27 % of all readings sure. Judged by the mix as a whole before: 8 %, and 26 of the cases under 95 %.
+// Per band, a part's level is drawn as sure where it is within 30 dB of the mix's there (20 dB where
+// the master's processing moves its gain by 0.8 dB or more from frame to frame on average: a
+// limiter, a multiband compressor).
+struct SureLimits
+{
+    double offDb, moveDb, apartDb;
+};
+inline constexpr SureLimits kSureStays = {0.6, 1.0, 0.7};
+inline constexpr SureLimits kSureBegins = {0.5, 0.9, 0.6};
+inline constexpr double kSureSpreads = 2.0;
+inline constexpr double kSureChances = 3.0;
+inline constexpr double kSureTapMoves = 0.2;
+inline constexpr double kSureFit = 0.995;
 inline constexpr double kSureSettleSeconds = 4.0;
 inline constexpr double kSureWayDb = 0.5;
 inline constexpr int kSureWayReadings = 4;        // half a second apart: 2 s
 inline constexpr double kSureWaySeconds = 0.5;
-inline constexpr double kSureConfidence = 0.95;
 inline constexpr double kSureShareDb = -30.0;
 inline constexpr double kTapFastMoveDb = 0.8;
 inline constexpr double kSureShareFastDb = -20.0;
-inline constexpr double kSurePowerShare = 0.9;
+
+// What of those limits a part is past (SceneWhy; 0: none), by how far off its level can be, how fast the
+// master's processing moves its gain (dB from frame to frame, 0 with no tap) and whether it was sure in the
+// last scene. doubt: how far off it can be, dB (99: not known).
+uint32_t reasonsOff (const Estimator::Check& check, double tapMoves, bool wasSure, float& doubt) noexcept;
 
 // Tangent law on RMS amplitudes, speakers at +-30 degrees, + to the right; from the two powers.
 double azimuthDegrees (double powerL, double powerR) noexcept;
@@ -197,12 +218,16 @@ class Analyzer
 {
 public:
     explicit Analyzer (Link& link);
+    // What the work by the sound says goes into the scene as well (null: the estimate alone). Set
+    // before the first step; it outlives this.
+    void use (SoundScene* sound) noexcept { sound_ = sound; }
     ~Analyzer ();
 
     // One pass over the link. seconds: the time since the last call (for "not running"). It does
     // not throw: a pass that fails halfway (memory refused) lets go of what the analysis has
     // learnt, as a Stage just added, so that nothing half made is used again.
-    void step (double seconds);
+    // now: soundNanos (), or 0 to have it asked here.
+    void step (double seconds, int64_t now = 0);
 
     // For tests: the records left out (core/link/record_check.h), the passes that failed halfway,
     // and whether the estimate is waiting to be tried again after one.
@@ -213,7 +238,7 @@ public:
 private:
     struct Part;
 
-    void stepOnce (double seconds);
+    void stepOnce (double seconds, int64_t now);
     void startOver () noexcept;
     void dropEstimate () noexcept;
 
@@ -235,22 +260,30 @@ private:
     void chooseTap ();
     void keepAfter (Part& part, int e, int64_t q, int half);
     uint32_t afterSums (const Part& part, int64_t from, int64_t to, double (*sums)[10], uint32_t& frames, double* own) const;
-    // how far back the values after the processing reach from now (running samples), or -1 when
-    // the part's newest frame that came with the tap's is older than the tap's wait allows
-    int64_t afterLag (const Part& part, int64_t now) const;
-    // how many spectra a part keeps (the Stage's at slot 0): longer while a tap is in use
+    // where the values after the processing end (the part's running samples): at the moment the tap
+    // has reached, or -1 when the part has no hop kept of that moment
+    int64_t afterEnd (const Part& part) const;
+    // where a part's windows end
+    void setWindowsEnd (uint32_t index, Part& part) const;
+    // how many spectra a part keeps (the Stage's at slot 0): as far as it runs ahead of the Stage, and
+    // longer while a tap is in use
     int keptFor (uint32_t index, const Part& part) const;
     void lookAfter (uint32_t index, Part& part);
     // the sure state of an Estimated part: its reasons and sure bands from its band levels (both
-    // sides summed) and the mix's
-    void sureState (ScenePart& out, Part& part, int e, const double* bandPower, bool afterOk, double wayDb);
+    // sides summed) and the mix's; tapMoves: how fast the master's processing moves its gain where
+    // the part sounds, dB from frame to frame (0 without a tap)
+    void sureState (ScenePart& out, Part& part, int e, const double* bandPower, bool afterOk, double tapMoves, double wayDb, bool wasSure);
     // Hearing: the components of a sample rate's frames; a frame's bins into them; a part's
     // Hearing values worked out (on its turn) and written into its scene entry
     void hearingLayout (double sampleRate, uint32_t size, uint32_t first, uint32_t bins);
     void hearFrame (uint32_t index, Part& part, const FrameRecord& f, uint32_t first);
     void hear (uint32_t index, Part& part, const ScenePart& out);
     bool hearingPowers (const Part& part, int e, std::vector<double>& power);
-    void putHearing (ScenePart& out, const Part& part) const noexcept;
+    void putHearing (ScenePart& out, const Hearing::Heard& heard) const noexcept;
+    // the powers of a sound worked out by the sound itself, in Hearing's components: the part's own
+    // shape in each of its bands (null: none is known, evenly)
+    bool soundPowers (int slot, const Part* part, std::vector<double>& power);
+    Hearing::Heard heardOf (const std::vector<double>& power);
     // Masking: the focus from the header (a new one starts afresh); a frame of the mix with the
     // Nodes' frames into the focus's sums (estimate e of each, feed as the estimate had it); its
     // values worked out
@@ -262,6 +295,11 @@ private:
     double heardAt (double db);
 
     Link& link_;
+    SoundScene* sound_ = nullptr;
+    std::vector<Hearing::Heard> wholeHeard_; // per slot: of a bus drawn as one part
+    std::vector<int> soundBandOf_;           // per Hearing component: the band by the sound
+    std::vector<double> soundOwn_, soundHz_;
+    uint32_t soundSerial_ = 0;               // the layout they are of
     std::vector<std::unique_ptr<Part>> parts_;
     // per slot: the generation whose owner's process was found gone (a helper process that died,
     // DESIGN 5.1), or 0. Such a slot is as good as given back: out of the scene until it is

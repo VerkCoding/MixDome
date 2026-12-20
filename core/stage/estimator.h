@@ -14,10 +14,11 @@
 //   the narrow bands in eight groups taking turns (one group's eight frames a frame).
 //   Twice a second, per narrow band, least squares on columns scaled to unit power, pulled toward
 //   the last answer (1e-3) and, for a part with little data, toward the path's shape (1e-5 of
-//   the mean part power); one complex Cholesky serves both sides; any gain capped at +30 dB. The
-//   answer is taken only as far as the data back it: per narrow band and side, what it explains
-//   beyond the path's shape against what that many unknowns would explain by chance, twice over
-//   (two nearly identical parts cannot cancel).
+//   the mean part power); one complex Cholesky serves both sides; any gain capped at +30 dB.
+//   With many parts that free answer fits what it was made from and not what comes next, so it is
+//   judged by sound it has not seen: every batch of frames is first held against the last free
+//   answer and the last path's shape, and then put into the sums. Per band, the answer in use
+//   is the mix of the two that has left least of such frames over the memory.
 //
 //   The path's shape cannot cancel: one complex transfer per narrow band and side shared by every
 //   part (the mix's own path), times real, non-negative gains per band and side, with crossfeed in
@@ -54,6 +55,12 @@
 //   Node after the master's processing, core/stage/tap) each is carried through the processing's
 //   transfer, so that the analysis can show the parts as heard after it.
 //
+//   How far each part's level can be off (Check), in dB, K-weighted: over the last 2 s, what is left
+//   of the mix that is the part's own sound again (a level too low or too high), how sure that
+//   reading is, and how fast it moves from frame to frame (a gain no one answer can follow); at
+//   the last solve, how far its level could move by chance alone with every other part free to
+//   take up the difference, and how far the answer in use stands from the path's shape.
+//
 //   A part that other parts explain (R squared 0.98, at least two of them) is found to be a bus,
 //   for good, and leaves the solve: looked for after 2 s, then every 5 s, past 64 parts every 5 s
 //   times (parts / 64) squared, the look's cost growing with about that square.
@@ -69,6 +76,7 @@
 #include "core/stage/nnls.h"
 #include "core/stage/tap.h"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <vector>
@@ -82,7 +90,6 @@ struct EstimatorSettings
     double mu = 1e-3;              // pull toward the last answer, relative to unit power
     double muPrior = 1e-5;         // pull toward the path's shape, relative to the mean part power
     double gainMaxDb = 30.0;       // cap on any gain
-    double evidence = 2.0;         // the free answer only beyond this many times chance
     double bandShare = 0.24;       // a narrow band's width, a share of its first bin's index,
     int bandMaxBins = 18;          // at most this many bins
     bool shift = true;             // the mix's time shift, found and undone per frame
@@ -98,7 +105,8 @@ struct EstimatorSettings
     double busEverySeconds = 5.0;  // and every so often after it,
     int busScaleParts = 64;        // times (parts / this) squared past this many parts
     bool detectBuses = true;
-    bool detect = true;            // the detector (core/stage/detector) fed every frame
+    bool detect = true;            // the detector (core/stage/detector) and each part's check fed every frame
+    double checkSeconds = 2.0;     // the check's window, s
 };
 
 class Estimator
@@ -229,6 +237,22 @@ public:
     double splitDoubt (int i) const noexcept { return i >= 0 && static_cast<size_t> (i) < split_.size () ? split_[static_cast<size_t> (i)] : 0.0; }
     int sharesWith (int i) const noexcept { return i >= 0 && static_cast<size_t> (i) < partner_.size () ? partner_[static_cast<size_t> (i)] : -1; }
 
+    // How far off part i's level can be, dB (see above). ready: it has sounded within the window,
+    // and a whole solve has been made since it came.
+    struct Check
+    {
+        bool ready = false;
+        double off = 0.0;    // the mean error read (its size)
+        double spread = 0.0; // that reading's standard error
+        double chance = 0.0; // the level's own, at the last solve
+        double move = 0.0;   // the error's movement from frame to frame, root mean square
+        double apart = 0.0;  // the answer in use against the path's shape
+    };
+    Check check (int i) const noexcept;
+
+    // the next solve reads every part's confidence, whenever it was last read
+    void readConfidence () noexcept { confWanted_ = true; }
+
     // the bytes held for the parts there are now (the Gram, the frames put in at once, the sums)
     size_t memoryBytes () const noexcept;
 
@@ -256,6 +280,12 @@ private:
     // every group's frames waiting into the sums; one group's (false: it had none)
     void flushBatch ();
     bool flushGroup (int g);
+    // narrow band q's frames waiting (rows y, rowOfCol_), not yet in the sums, against the two
+    // last answers; how much of the free one to take in band b: 0 the path's shape alone, 1 all of it
+    void scoreBand (size_t q, const float* y, int cap, int len, double keep);
+    double freeShare (int b) const noexcept;
+    // side c, band b: each part's share of its level's chance error, from the band's Gram (m parts of idx_)
+    void chanceBand (int c, int b, const double* gram, int m);
     // the fast gain's frames waiting (fb_): room for the parts there are now while the fast gain is
     // on, none while it is off; put in; let go unput (the sums start again)
     void sizeFast ();
@@ -320,6 +350,10 @@ private:
     std::vector<float> are_, aim_;             // the Gram, packed, narrow band after narrow band
     std::vector<double> v_;                    // per side and narrow band, dim complex (Re, Im)
     std::vector<double> yy_;                   // per side and narrow band, the mix's power
+    // the last solve's two answers, per side and narrow band dim complex: the path's shape and the
+    // free one (the next solve's as it makes them), and what each left of the frames since, over the
+    // memory: per side and narrow band {the path's, the free one's, their product}
+    std::vector<double> shape_, free_, shapeNext_, freeNext_, unseen_;
     std::vector<double> cnt_;                  // per narrow band, the observations' weight
 
     // the filters in use, per side and narrow band, dim complex; and as filterParts takes them
@@ -410,6 +444,16 @@ private:
     std::vector<float> contrib_, after_;
     std::vector<int> contribRow_;
     std::vector<double> detPart_, detOwn_;
+    // the check's frames, per part the last checkSeconds_ of them in turn: {what is left along the
+    // part's sound, the part's power, the reading's variance, the movement's power}
+    struct Checked
+    {
+        std::vector<std::array<double, 4>> frame;
+        size_t at = 0;
+        bool solved = false;
+        double chance = 0.0, apart = 0.0;
+    };
+    std::vector<Checked> checked_;
     std::vector<float> predAll_;
 
     // per frame
@@ -429,6 +473,8 @@ private:
     // another part (likeOf_, -1: none); per column, its unknown (-1: none)
     std::vector<double> like_, pullAlone_, pullWith_;
     std::vector<int> likeOf_, unkOf_;
+    std::vector<double> levelAcc_, chanceAcc_, shapeAcc_, usedAcc_, chol_, inv_, invRow_; // the check's, per part
+    std::vector<float> leftShape_, leftFree_;
     std::vector<double> gamAcc_, gamPlain_, x2Acc_, wAcc_, levAcc_;
     // the confidence's sums per part: its weight, its confidence, its split's doubt; and the doubt
     // per pair of parts (parts x parts)
@@ -440,6 +486,9 @@ private:
     Gram::HermKernel herm_;
     Gram::FoldKernel fold_;
     Gram::CdotKernel cdot_;
+    Gram::DdotKernel ddot_;
+    Gram::LessKernel less_;
+    Gram::LeftKernel left_;
 };
 
 } // namespace MixDome

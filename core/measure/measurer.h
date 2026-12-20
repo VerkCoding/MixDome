@@ -43,6 +43,7 @@ public:
         int64_t position = 0;  // project time of the block's first sample, used while playing
         bool playing = false;  // false: the timeline runs on from where it was
         bool idle = false;     // true: sums only, no frames (no Stage is listening)
+        bool silent = false;   // true: every sample is silence (silence.h), taken for zeros and not looked at
         uint32_t flags = 0;    // kFlagOffline, kFlagBypassed, kFlagMono
     };
 
@@ -120,6 +121,7 @@ private:
     // the frame being gathered
     int frameIndex_ = 0;       // place inside the frame's cell of the timeline
     bool gathering_ = false;   // this cell is being gathered from its first sample
+    bool blank_ = false;       // all of it silent blocks so far: nothing written to re_ and im_
     int64_t framePosition_ = 0;
     int64_t frameRunning_ = 0;
     double framePeak_ = 0.0;

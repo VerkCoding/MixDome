@@ -7,12 +7,14 @@
 #include "doctest/doctest.h"
 
 #include "core/measure/measurer.h"
+#include "core/measure/silence.h"
 #include "record_ring.h"
 #include "test_support.h"
 
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <vector>
 
@@ -628,4 +630,77 @@ TEST_CASE ("record ring: the newest records are held")
     ring->clear ();
     CHECK (ring->hopCount () == 0);
     CHECK (ring->frameCount () == 0);
+}
+
+TEST_CASE ("silence: told from sound at every length and place")
+{
+    CHECK (isSilent (static_cast<const float*> (nullptr), 0));
+    for (int n : {1, 2, 15, 16, 17, 31, 32, 33, 100, 512})
+        for (int at = 0; at < n; ++at)
+            for (const float v : {0.0f, -0.0f, 5.9e-8f, -5.9e-8f, 1e-40f, 5.9604645e-8f, -5.9604645e-8f, 1e-5f, -1.0f, std::numeric_limits<float>::infinity (), -std::numeric_limits<float>::infinity (),
+                                  std::numeric_limits<float>::quiet_NaN (), -std::numeric_limits<float>::quiet_NaN ()})
+            {
+                std::vector<float> x (static_cast<size_t> (n), 0.0f);
+                x[static_cast<size_t> (at)] = v;
+                const bool quiet = std::fabs (v) < 1.0f / 16777216.0f; // no number is not
+                const std::vector<double> wide (x.begin (), x.end ());
+                if (isSilent (x.data (), n) != quiet || isSilentPlain (x.data (), n) != quiet || isSilent (wide.data (), n) != quiet)
+                {
+                    CAPTURE (n);
+                    CAPTURE (at);
+                    CAPTURE (v);
+                    CHECK (false);
+                }
+            }
+}
+
+TEST_CASE ("measurer: asleep through silence, it writes what it would have written awake")
+{
+    // sound and zeros by turns, of lengths that end anywhere in a frame, a hop and a block
+    const int total = 3 * 48000;
+    std::vector<float> l = Test::noise (3, 0.4, total), r = Test::noise (4, 0.3, total);
+    Test::Noise g (9);
+    for (int i = 0; i < total;)
+    {
+        const int sound = 50 + static_cast<int> (2500.0 * (g.next () + 1.0)), none = 50 + static_cast<int> (4500.0 * (g.next () + 1.0));
+        for (int k = i + sound; k < std::min (total, i + sound + none); ++k)
+            l[static_cast<size_t> (k)] = r[static_cast<size_t> (k)] = 0.0f;
+        i += sound + none;
+    }
+    const std::vector<double> l64 (l.begin (), l.end ()), r64 (r.begin (), r.end ());
+    for (int block : {1, 32, 100, 512, 2048, 5000})
+        for (const bool wide : {false, true})
+        {
+            CAPTURE (block);
+            CAPTURE (wide);
+            Test::KeepAll records[2];
+            int slept = 0;
+            for (const bool sleeps : {false, true})
+            {
+                Measurer m;
+                REQUIRE (m.prepare (48000.0));
+                int64_t jumped = 0;
+                for (int i = 0, k = 0; i < total; i += block, ++k)
+                {
+                    const int n = std::min (block, total - i);
+                    if (i / 20000 != (i - block) / 20000)
+                        jumped += 777; // the host jumps
+                    if (i / 33000 != (i - block) / 33000)
+                        m.setFrameOffset (i % 1234);
+                    Measurer::Block b;
+                    b.position = i + jumped;
+                    b.playing = i / 50000 != 1;
+                    b.idle = i / 15000 == 5;
+                    b.silent = sleeps && isSilent (l.data () + i, n) && isSilent (r.data () + i, n);
+                    slept += b.silent;
+                    if (wide)
+                        m.process (l64.data () + i, r64.data () + i, n, b, records[sleeps]);
+                    else
+                        m.process (l.data () + i, r.data () + i, n, b, records[sleeps]);
+                }
+            }
+            CHECK (slept > (block > 4000 ? 0 : 5));
+            CHECK (records[0].frames.size () > 20);
+            CHECK (records[0].sameAs (records[1])); // to the last bit
+        }
 }

@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 VerkCoding
 #
-# MixDome: two VST3 plug-ins, MixDome Node and MixDome Stage, in one MixDome.vst3, on a
-# measuring core that knows no host.
+# MixDome: five VST3 plug-ins (MixDome Node, MixDome FX Return, MixDome Bus First, MixDome Bus Last, MixDome Stage)
+# in one MixDome.vst3, on a measuring core that knows no host.
 #
 #   tools\build.cmd [Release|Debug]         everything: core, tests, benchmark, plug-in
 #   tools\build.cmd [Release|Debug] core    the core, its tests and tools alone (no VST3 SDK)
@@ -36,7 +36,7 @@ endif()
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")           # the same for MixDome's own code
 
 project(MixDome
-    VERSION 0.0.2.5
+    VERSION 0.0.3.0
     DESCRIPTION "MixDome: the stage of a mix, read and drawn in 3D"
 )
 
@@ -72,6 +72,7 @@ if(MIXDOME_BUILD_TESTS)
     add_subdirectory(tools/measure_dump)
     add_subdirectory(tools/hearing_dump)
     add_subdirectory(tools/est_replay)
+    add_subdirectory(tools/parents_replay)
     add_subdirectory(tools/link_dump)
     add_subdirectory(tools/link_record)
     add_subdirectory(tools/stage_window_test)

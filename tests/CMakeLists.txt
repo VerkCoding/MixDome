@@ -7,12 +7,20 @@ add_executable(mixdome_tests
     test_main.cpp
     record_ring.h
     test_support.h
+    made_session.h
+    watched_host.h
     test_fft.cpp
     test_link.cpp
+    test_sound.cpp
     test_measurer.cpp
     test_stage.cpp
     test_estimator.cpp
     test_hearing.cpp
+    test_parents.cpp
+    test_shares.cpp
+    test_watch.cpp
+    test_scene.cpp
+    test_math.cpp
 )
 target_include_directories(mixdome_tests PRIVATE "${PROJECT_SOURCE_DIR}/external/doctest")
 target_link_libraries(mixdome_tests PRIVATE mixdome_core)
@@ -26,6 +34,19 @@ add_executable(link_stress link_stress.cpp)
 target_link_libraries(link_stress PRIVATE mixdome_core)
 mixdome_own_flags(link_stress)
 add_test(NAME link_stress_short COMMAND link_stress 3 64)
+
+# sound_stress: writers keeping their sound and a reader taking it, in one process or two
+add_executable(sound_stress sound_stress.cpp)
+target_link_libraries(sound_stress PRIVATE mixdome_core)
+mixdome_own_flags(sound_stress)
+add_test(NAME sound_stress_short COMMAND sound_stress 3 4)
+
+# watch_stress: a session's instances writing in real time on one thread as a host's would, and the
+# work by the sound beside them on its own
+add_executable(watch_stress watch_stress.cpp)
+target_link_libraries(watch_stress PRIVATE mixdome_core)
+mixdome_own_flags(watch_stress)
+add_test(NAME watch_stress_short COMMAND watch_stress 14 8)
 
 # labels_stress: two writers of one slot's settings and a reader, in one process or more
 add_executable(labels_stress labels_stress.cpp)

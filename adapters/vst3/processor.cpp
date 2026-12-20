@@ -7,6 +7,7 @@
 
 #include "core/link/labels.h"
 #include "core/link/os.h"
+#include "core/measure/silence.h"
 
 #include "base/source/fstreamer.h"
 #include "pluginterfaces/vst/ivstparameterchanges.h"
@@ -25,9 +26,15 @@ using namespace Steinberg;
 
 namespace MixDome {
 
-Processor::Processor (SlotKind slotKind, const FUID& controllerClass) : kind (slotKind)
+Processor::Processor (SlotKind slotKind, const FUID& controllerClass, PartRole role) : kind (slotKind)
 {
 	setControllerClass (controllerClass);
+	// a role from the start: what the user would set in the window (a loaded state replaces it)
+	if (role != kRolePart)
+	{
+		settings.flags = kSetRole;
+		settings.role = role;
+	}
 }
 
 Processor::~Processor ()
@@ -38,6 +45,21 @@ Processor::~Processor ()
 FUnknown* Processor::createNode (void*)
 {
 	return static_cast<Vst::IAudioProcessor*> (new Processor (kSlotNode, kNodeControllerUID));
+}
+
+FUnknown* Processor::createReturn (void*)
+{
+	return static_cast<Vst::IAudioProcessor*> (new Processor (kSlotNode, kReturnControllerUID, kRoleReturn));
+}
+
+FUnknown* Processor::createFirst (void*)
+{
+	return static_cast<Vst::IAudioProcessor*> (new Processor (kSlotFirst, kFirstControllerUID));
+}
+
+FUnknown* Processor::createLast (void*)
+{
+	return static_cast<Vst::IAudioProcessor*> (new Processor (kSlotLast, kLastControllerUID));
 }
 
 FUnknown* Processor::createStage (void*)
@@ -62,9 +84,14 @@ tresult PLUGIN_API Processor::initialize (FUnknown* context)
 		link = Link::forThisDaw ();
 		if (link)
 		{
-			const int got = kind == kSlotStage ? link->claimStage (token, id) : link->claimNode (token, id);
+			const int got = kind == kSlotStage ? link->claimStage (token, id) : link->claimNode (token, id, kind);
 			if (got >= 0)
+			{
 				bindSlot (got);
+				// a role from the start, in the slot (a fresh slot holds no settings)
+				if (settings.flags != 0)
+					writeSettings (*link, static_cast<uint32> (got), settings);
+			}
 		}
 	}
 	catch (...)
@@ -96,8 +123,11 @@ void Processor::bindSlot (int index)
 void Processor::startAnalysis ()
 {
 	stopAnalysis ();
+	soundScene = std::make_unique<SoundScene> (*link);
 	analyzer = std::make_unique<Analyzer> (*link);
+	analyzer->use (soundScene.get ());
 	analysisStop.store (false);
+	soundScene->start (); // the work by the sound, on a thread of its own
 	analysis = std::thread ([this] {
 		// A step every 50 ms on the clock, not 50 ms of sleep after each step: a sleep ends on
 		// the system timer's tick (15.6 ms on Windows unless some program asks for a finer one),
@@ -137,6 +167,7 @@ void Processor::startAnalysis ()
 				due = after;
 			sleeper.until (due);
 		}
+		soundScene->stop ();
 	});
 }
 
@@ -194,7 +225,7 @@ void Processor::claimOnActivation ()
 			{
 				uint8 want[16];
 				std::memcpy (want, wantSaved ? savedId : id, 16);
-				taken = link->takeOverNode (token, want);
+				taken = link->takeOverNode (token, want, kind);
 				if (taken >= 0)
 				{
 					if (slotIndex >= 0)
@@ -207,7 +238,7 @@ void Processor::claimOnActivation ()
 			}
 			if (taken < 0 && slotIndex < 0)
 			{
-				const int got = link->claimNode (token, id);
+				const int got = link->claimNode (token, id, kind);
 				if (got >= 0)
 				{
 					// a copy's identity is its own
@@ -256,14 +287,35 @@ void Processor::claimOnActivation ()
 	}
 }
 
+// The memory for this instance's sound, at the host's rate, and its key in the slot; none without
+// a slot (nobody would find it). Without the memory the rest works as it does with it.
+void Processor::keepSound () noexcept
+{
+	try
+	{
+		if (!mySlot)
+			sound.close ();
+		else
+		{
+			sound.make (processSetup.sampleRate);
+			mySlot->sound.store (sound.key (), std::memory_order_release);
+		}
+	}
+	catch (...)
+	{
+	}
+}
+
 void Processor::leaveLink () noexcept
 {
 	// the analysis ends before the slot it lives by is given back
 	stopAnalysis ();
 	analyzer.reset ();
+	soundScene.reset ();
 	if (link && slotIndex >= 0)
 		link->release (slotIndex, token);
 	writer.bind (nullptr);
+	sound.close ();
 	mySlot = nullptr;
 	stageSlot = nullptr;
 	slotIndex = -1;
@@ -310,6 +362,7 @@ tresult PLUGIN_API Processor::setActive (TBool state)
 		measurer.reset ();
 		stageWatch.forget ();
 		claimOnActivation ();
+		keepSound ();
 	}
 	else if (link)
 	{
@@ -380,8 +433,10 @@ tresult PLUGIN_API Processor::process (Vst::ProcessData& data)
 	{
 		writer.beat ();
 
-		bool idle = false;
-		if (kind == kSlotNode)
+		// While the host renders to a file nobody looks at frames or sound (the analysis passes over both).
+		const bool offline = data.processMode == Vst::kOffline;
+		bool idle = offline;
+		if (kind != kSlotStage)
 		{
 			// what the Stage set for this Node
 			ConfigBlock config;
@@ -393,7 +448,7 @@ tresult PLUGIN_API Processor::process (Vst::ProcessData& data)
 			if (stageSlot->kind.load (std::memory_order_acquire) == kSlotStage && stageSlot->owner.load (std::memory_order_acquire) != 0)
 			{
 				stageWatch.look (stageSlot->heartbeat.load (std::memory_order_acquire), data.numSamples);
-				idle = stageWatch.quietFor (static_cast<double> (kStageQuietSeconds), processSetup.sampleRate);
+				idle = idle || stageWatch.quietFor (static_cast<double> (kStageQuietSeconds), processSetup.sampleRate);
 			}
 			else
 			{
@@ -402,7 +457,7 @@ tresult PLUGIN_API Processor::process (Vst::ProcessData& data)
 			}
 		}
 
-		if (measurer.prepared () && in.numChannels >= 1)
+		if (in.numChannels >= 1)
 		{
 			Measurer::Block block;
 			if (data.processContext)
@@ -412,17 +467,32 @@ tresult PLUGIN_API Processor::process (Vst::ProcessData& data)
 			}
 			block.idle = idle;
 			block.flags = (bypass.load (std::memory_order_relaxed) ? static_cast<uint32> (kFlagBypassed) : 0u) |
-			              (data.processMode == Vst::kOffline ? static_cast<uint32> (kFlagOffline) : 0u) |
+			              (offline ? static_cast<uint32> (kFlagOffline) : 0u) |
 			              (in.numChannels == 1 ? static_cast<uint32> (kFlagMono) : 0u);
+			const uint32 soundFlags = (block.playing ? static_cast<uint32> (kSoundPlaying) : 0u) |
+			                          ((block.flags & kFlagOffline) ? static_cast<uint32> (kSoundOffline) : 0u) |
+			                          ((block.flags & kFlagBypassed) ? static_cast<uint32> (kSoundBypassed) : 0u) |
+			                          ((block.flags & kFlagMono) ? static_cast<uint32> (kSoundMono) : 0u);
 			const int32 second = in.numChannels > 1 ? 1 : 0;
 			const FlushDenormals flush;
+			// its records, and the sound itself while a Stage is there to read it
+			const auto take = [&] (const auto* left, const auto* right) {
+				// silence is told from sound by the first samples, and not measured or copied: only counted
+				block.silent = isSilent (left, data.numSamples) && (right == left || isSilent (right, data.numSamples));
+				if (measurer.prepared ())
+					measurer.process (left, right, data.numSamples, block, writer);
+				if (idle)
+					sound.fresh ();
+				else
+					sound.add (left, right, data.numSamples, block.position, soundFlags | (block.silent ? static_cast<uint32> (kSoundSilent) : 0u));
+			};
 			if (data.symbolicSampleSize == Vst::kSample64)
 			{
 				if (in.channelBuffers64 && in.channelBuffers64[0] && in.channelBuffers64[second])
-					measurer.process (in.channelBuffers64[0], in.channelBuffers64[second], data.numSamples, block, writer);
+					take (in.channelBuffers64[0], in.channelBuffers64[second]);
 			}
 			else if (in.channelBuffers32 && in.channelBuffers32[0] && in.channelBuffers32[second])
-				measurer.process (in.channelBuffers32[0], in.channelBuffers32[second], data.numSamples, block, writer);
+				take (in.channelBuffers32[0], in.channelBuffers32[second]);
 		}
 	}
 
@@ -551,7 +621,7 @@ tresult PLUGIN_API Processor::notify (Vst::IMessage* message)
 	putName (said.name, utf8Of (reinterpret_cast<const char16_t*> (name), 128));
 	// kept, for a slot this instance claims or takes over later
 	const std::lock_guard<std::mutex> lock (idGuard);
-	labels = said;
+	labels = haveLabels ? labelsAfter (labels, said) : said;
 	haveLabels = true;
 	if (link && slotIndex >= 0 && link->owns (slotIndex, token))
 		writeHostLabels (*link, static_cast<uint32> (slotIndex), labels);
